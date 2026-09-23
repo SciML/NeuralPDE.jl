@@ -64,13 +64,22 @@ end
 function lower_depvar(ex, ctx::LoweringContext, shift, directions = nothing)
     net = ctx.networks[operation(ex)]
     callargs = arguments(ex)
+    # Plain-call boundary convention: `Dx(u(1.0))` is ∂u/∂x at the pinned point, so the
+    # finite-difference shift is applied to the literal. In a general composition such as
+    # `Dx(u(0.0, 2x))` the derivative is of the map `x ↦ u(0.0, 2x)` and literals stay fixed;
+    # only free-coordinate / general argument rows pick up the shift (via `lower` below).
+    general = any(callargs) do a
+        a = unwrap(a)
+        !_isnumber(a) && !haskey(ctx.iv_index, a)
+    end
     rows = map(enumerate(callargs)) do (j, a)
         a = unwrap(a)
         if _isnumber(a)
             c = ctx.eltype(_number(a))
-            # Literal arguments translate along their slot in a derivative stencil.
-            slot = unwrap(net.args[j])
-            haskey(ctx.iv_global, slot) && (c += shift[ctx.iv_global[slot]])
+            if !general
+                slot = unwrap(net.args[j])
+                haskey(ctx.iv_global, slot) && (c += shift[ctx.iv_global[slot]])
+            end
             return _constant_input_row(ctx, net, c)
         end
         r = lower(a, ctx, shift)
