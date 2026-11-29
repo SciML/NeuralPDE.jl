@@ -21,8 +21,8 @@ struct AdaptiveActivation{F, T <: AbstractFloat} <: AbstractLuxLayer
         multiplier = if isfinite(a) && a == inv(n)
             one(T)
         else
-            scale, slope, _ = promote(float(n), float(a), zero(T))
-            T(scale * slope)
+            working_type = promote_type(float(typeof(n)), float(typeof(a)), T)
+            T(working_type(n) * working_type(a))
         end
         isfinite(multiplier) || throw(ArgumentError("initial activation multiplier must be finite"))
         return new{F, T}(activation, multiplier)

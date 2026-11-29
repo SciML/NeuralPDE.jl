@@ -32,6 +32,10 @@ using Zygote: Zygote
     wide_product = AdaptiveActivation(n, a; T = Float64)
     @test first(Lux.setup(Xoshiro(1), wide_product)).multiplier == [Float64(n) * Float64(a)]
 
+    large_scale = Int64(2)^53 + 1
+    precise_product = AdaptiveActivation(large_scale, 1; T = BigFloat)
+    @test first(Lux.setup(Xoshiro(1), precise_product)).multiplier == [BigFloat(large_scale)]
+
     adaptive = Chain(
         Dense(2 => 3), AdaptiveActivation(3, 1 / 3, abs2),
         Dense(3 => 4), AdaptiveActivation(3, 1 / 3, abs2), Dense(4 => 1)
