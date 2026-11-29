@@ -106,7 +106,7 @@ end
     _, shifted_residuals, shifted_edges = initial_targets(1.0, 2.0; distrib = 1 + censored_normal)
     @test (0.5 .- shifted_residuals) .* diff(shifted_edges) ≈ masses
 
-    _, reflected_residuals, reflected_edges = initial_targets(1.0, 2.0; distrib = 2 - censored_normal)
+    _, reflected_residuals, reflected_edges = initial_targets(1.0, 2.0; distrib = 2 + (-censored_normal))
     @test (0.5 .- reflected_residuals) .* diff(reflected_edges) ≈ reverse(masses)
 
     _, wrapped_residuals, _ = initial_targets(0.0, 1.0; distrib = MixtureModel([censored_normal]))
