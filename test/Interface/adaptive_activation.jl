@@ -25,7 +25,9 @@ using Zygote: Zygote
     @test_throws ArgumentError AdaptiveActivation(3, Inf)
 
     double_precision = AdaptiveActivation(49, 1 / 49; T = Float64)
-    @test first(Lux.setup(Xoshiro(1), double_precision)).multiplier == [1.0]
+    ps, _ = Lux.setup(Xoshiro(1), double_precision)
+    @test ps.multiplier == [1.0]
+    @test eltype(ps.multiplier) === Float64
     n, a = 1.0f30, 1.0f20
     wide_product = AdaptiveActivation(n, a; T = Float64)
     @test first(Lux.setup(Xoshiro(1), wide_product)).multiplier == [Float64(n) * Float64(a)]
