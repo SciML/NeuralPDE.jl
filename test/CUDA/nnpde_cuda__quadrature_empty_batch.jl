@@ -42,4 +42,8 @@ end
     @test only(loss(parameters)) ≈ 4 / 3
     gradient = only(Zygote.gradient(p -> only(loss(p)), parameters))
     @test only(Array(gradient)) ≈ 4 / 3
+
+    # The integrand's pullback receives a cotangent that Float32 would round.
+    scaled_gradient = only(Zygote.gradient(p -> only(loss(p)) / 3, parameters))
+    @test only(Array(scaled_gradient)) ≈ 4 / 9 rtol = 1.0e-12
 end
