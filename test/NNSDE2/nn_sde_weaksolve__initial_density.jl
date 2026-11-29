@@ -84,8 +84,21 @@ end
     @test 0.5 .- residuals ≈ fill(0.5, length(residuals))
     @test sum((0.5 .- residuals) .* diff(edges)) ≈ 1.0
 
-    _, residuals, edges = initial_targets(10.0, 11.0; distrib = Normal())
-    @test sum((0.5 .- residuals) .* diff(edges)) ≈ 1.0
+    normal = Normal()
+    _, residuals, edges = initial_targets(10.0, 11.0; distrib = normal)
+    masses = (0.5 .- residuals) .* diff(edges)
+    tail = ccdf.(normal, edges)
+    @test first(masses) ≈ (tail[1] - tail[2]) / (first(tail) - last(tail))
+    @test sum(masses) ≈ 1.0
+
+    _, residuals, _ = initial_targets(0.0, 1.0e-18; distrib = Uniform(-1, 1), dx = 2.5e-19)
+    @test 0.5 .- residuals ≈ fill(1.0e18, length(residuals))
+
+    _, residuals, edges = initial_targets(0.0, 1.0; distrib = censored(normal, 0.0, 1.0))
+    masses = (0.5 .- residuals) .* diff(edges)
+    @test first(masses) ≈ cdf(normal, edges[2])
+    @test last(masses) ≈ ccdf(normal, edges[end - 1])
+    @test sum(masses) ≈ 1.0
 
     distrib = DiscreteNonParametric([0.0, 0.5, 1.0], [0.25, 0.5, 0.25])
     _, residuals, edges = initial_targets(0.0, 1.0; distrib)

@@ -161,7 +161,23 @@ function _sdepinn_log_cell_mass(distrib, lower, upper)
         larger = Distributions.logcdf(distrib, upper)
         smaller = Distributions.logcdf(distrib, lower)
     end
-    return larger == smaller ? oftype(larger, -Inf) : larger + log(-expm1(smaller - larger))
+    difference = larger - smaller
+    if distrib isa Distributions.ContinuousUnivariateDistribution &&
+            isfinite(larger) && abs(difference) <= 4eps(larger)
+        # In a narrow cell the two cumulative probabilities can agree to roundoff.
+        width = upper - lower
+        height = Distributions.logpdf(distrib, lower + width / 2)
+        isfinite(height) && return log(width) + height
+    end
+    return larger == smaller ? oftype(larger, -Inf) : larger + log(-expm1(-difference))
+end
+
+_sdepinn_log_atom(distrib, x) = -Inf
+_sdepinn_log_atom(distrib::Distributions.DiscreteUnivariateDistribution, x) =
+    Distributions.logpdf(distrib, x)
+
+function _sdepinn_log_atom(distrib::Distributions.Censored{<:Any, Distributions.Continuous}, x)
+    return x == distrib.lower || x == distrib.upper ? Distributions.logpdf(distrib, x) : -Inf
 end
 
 function _sdepinn_initial_density(alg::SDEPINN)
@@ -175,8 +191,7 @@ function _sdepinn_initial_density(alg::SDEPINN)
     edges = [x_0; boundaries; x_end]
     log_masses = _sdepinn_log_cell_mass.(Ref(distrib), edges[1:(end - 1)], edges[2:end])
     # CDF differences account for (lower, upper]; include an atom at the left endpoint if present.
-    left_atom = distrib isa Distributions.DiscreteUnivariateDistribution ?
-        Distributions.logpdf(distrib, x_0) : -Inf
+    left_atom = _sdepinn_log_atom(distrib, x_0)
     scale = max(left_atom, maximum(log_masses))
     isfinite(scale) || throw(ArgumentError("`distrib` must assign positive mass to [x_0, x_end]."))
     masses = exp.(log_masses .- scale)
