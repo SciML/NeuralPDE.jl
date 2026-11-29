@@ -26,14 +26,21 @@ using Zygote: Zygote
 
     double_precision = AdaptiveActivation(49, 1 / 49; T = Float64)
     @test first(Lux.setup(Xoshiro(1), double_precision)).multiplier == [1.0]
+    n, a = 1.0f30, 1.0f20
+    wide_product = AdaptiveActivation(n, a; T = Float64)
+    @test first(Lux.setup(Xoshiro(1), wide_product)).multiplier == [Float64(n) * Float64(a)]
 
     adaptive = Chain(
         Dense(2 => 3), AdaptiveActivation(3, 1 / 3, abs2),
         Dense(3 => 4), AdaptiveActivation(3, 1 / 3, abs2), Dense(4 => 1)
     )
     plain = Chain(Dense(2 => 3, abs2), Dense(3 => 4, abs2), Dense(4 => 1))
-    adaptive_out, _ = adaptive(x, Lux.setup(Xoshiro(2), adaptive)...)
-    plain_out, _ = plain(x, Lux.setup(Xoshiro(2), plain)...)
+    ps, st = Lux.setup(Xoshiro(2), adaptive)
+    _, plain_st = Lux.setup(Xoshiro(3), plain)
+    plain_ps = (; layer_1 = ps.layer_1, layer_2 = ps.layer_3, layer_3 = ps.layer_5)
+    adaptive_out, _ = adaptive(x, ps, st)
+    plain_out, _ = plain(x, plain_ps, plain_st)
+    @test ps.layer_2.multiplier !== ps.layer_4.multiplier
     @test size(adaptive_out) == (1, 3)
     @test eltype(adaptive_out) === Float32
     @test adaptive_out == plain_out

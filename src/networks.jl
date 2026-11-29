@@ -18,7 +18,12 @@ struct AdaptiveActivation{F, T <: AbstractFloat} <: AbstractLuxLayer
             n::Real, a::Real, activation::F = identity; T::Type{<:AbstractFloat} = Float32
         ) where {F}
         isfinite(n) && n > 0 || throw(ArgumentError("activation scale must be finite and positive"))
-        multiplier = isfinite(a) && a == inv(n) ? one(T) : T(n * float(a))
+        multiplier = if isfinite(a) && a == inv(n)
+            one(T)
+        else
+            scale, slope, _ = promote(float(n), float(a), zero(T))
+            T(scale * slope)
+        end
         isfinite(multiplier) || throw(ArgumentError("initial activation multiplier must be finite"))
         return new{F, T}(activation, multiplier)
     end
