@@ -31,8 +31,10 @@ Fokker-Planck equation over the spatial interval from `x_0` to `x_end`.
 - `dx`: Spatial grid spacing used to evaluate the solution.
 - `σ_var_bc`: Width of the Gaussian approximation to the initial condition.
 - `λ_ic`, `λ_norm`: Initial-condition and normalization loss weights.
-- `distrib`: Initial probability distribution. For a scalar state, its density is enforced at
-  the `GridTraining` spatial nodes, so `dx` should be fine enough to resolve it.
+- `distrib`: Initial probability distribution. For a scalar state, each spatial training node
+  targets the average density in its cell, conditioned on `[x_0, x_end]`. The distribution
+  must assign positive mass to this interval. Choose `dx` small enough to resolve narrow
+  features within the interval.
 - `strategy`: Optional training strategy.
 - `autodiff`: Whether to use automatic differentiation for temporal derivatives.
 - `batch`: Whether to batch training points.
@@ -135,18 +137,53 @@ function SDEPINN(;
     )
 end
 
-# The initial density `pdf(distrib, x)` as a symbolic function of the spatial variable, so
+# The cell-average initial density as a symbolic function of the spatial variable, so
 # that the initial condition of `SDEPINN` is enforced on the whole spatial grid. The runtime
 # method takes an untyped argument so that it is the most general method of the call.
-struct SDEInitialDensity{D}
-    distrib::D
+struct SDEInitialDensity{B, V}
+    boundaries::B
+    values::V
 end
 
 function (ρ::SDEInitialDensity)(x)
-    return convert(float(typeof(x)), Distributions.pdf(ρ.distrib, x))
+    cell = searchsortedlast(ρ.boundaries, x) + 1
+    return convert(float(typeof(x)), ρ.values[cell])
 end
 
 @register_symbolic (ρ::SDEInitialDensity)(x)
+
+function _sdepinn_log_cell_mass(distrib, lower, upper)
+    # Use the smaller tail to keep interval probabilities resolvable when the CDF rounds to one.
+    if Distributions.cdf(distrib, lower) > 0.5
+        larger = Distributions.logccdf(distrib, lower)
+        smaller = Distributions.logccdf(distrib, upper)
+    else
+        larger = Distributions.logcdf(distrib, upper)
+        smaller = Distributions.logcdf(distrib, lower)
+    end
+    return larger == smaller ? oftype(larger, -Inf) : larger + log(-expm1(smaller - larger))
+end
+
+function _sdepinn_initial_density(alg::SDEPINN)
+    (; distrib, x_0, x_end, dx) = alg
+    x_0 < x_end || throw(ArgumentError("`x_0` must be smaller than `x_end`."))
+    T = _param_eltype(alg.initial_parameters)
+    points = T(x_0):T(dx):T(x_end)
+    # The midpoints separate the existing training nodes into cells that cover the domain.
+    S = promote_type(Float64, T)
+    boundaries = [S(a) + (S(b) - S(a)) / 2 for (a, b) in zip(points, Iterators.drop(points, 1))]
+    edges = [x_0; boundaries; x_end]
+    log_masses = _sdepinn_log_cell_mass.(Ref(distrib), edges[1:(end - 1)], edges[2:end])
+    # CDF differences account for (lower, upper]; include an atom at the left endpoint if present.
+    left_atom = distrib isa Distributions.DiscreteUnivariateDistribution ?
+        Distributions.logpdf(distrib, x_0) : -Inf
+    scale = max(left_atom, maximum(log_masses))
+    isfinite(scale) || throw(ArgumentError("`distrib` must assign positive mass to [x_0, x_end]."))
+    masses = exp.(log_masses .- scale)
+    masses[1] += exp(left_atom - scale)
+    values = (masses ./ sum(masses)) ./ diff(edges)
+    return SDEInitialDensity(boundaries, values)
+end
 
 """
     _sdepinn_pdesystem(prob, alg::SDEPINN)
@@ -181,7 +218,7 @@ function _sdepinn_pdesystem(prob, alg::SDEPINN)
     # IC symbolic equation form. For a scalar state the initial density is enforced on the
     # whole spatial domain at t₀; the point condition at `u0` alone leaves it undetermined.
     f_icloss = if u0 isa Number
-        (p̂(X, t₀) - SDEInitialDensity(distrib)(X) ~ P(0),)
+        (p̂(X, t₀) - _sdepinn_initial_density(alg)(X) ~ P(0),)
     else
         (p̂(u0[i], t₀) .- Distributions.pdf(distrib[i], u0[i]) ~ P(0) for i in 1:length(u0))
     end
