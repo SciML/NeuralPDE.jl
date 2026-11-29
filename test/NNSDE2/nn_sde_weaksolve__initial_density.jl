@@ -1,4 +1,5 @@
 using NeuralPDE, Lux, Distributions, SciMLBase, Statistics, Test, Zygote
+using Integrals: GaussLegendre
 using Random: AbstractRNG
 using SymbolicIndexingInterface: getp, getu
 
@@ -91,6 +92,16 @@ end
     @test first(masses) ≈ (tail[1] - tail[2]) / (first(tail) - last(tail))
     @test sum(masses) ≈ 1.0
 
+    tail_start = 100_000.0
+    _, residuals, edges = initial_targets(tail_start, 100_000.00008; distrib = normal, dx = 0.00004)
+    masses = (0.5 .- residuals) .* diff(edges)
+    shifted = edges .- tail_start
+    scaled_density(x, _) = exp(-x * (tail_start + x / 2))
+    expected = map(zip(shifted, Iterators.drop(shifted, 1))) do interval
+        return solve(IntegralProblem(scaled_density, interval), GaussLegendre(n = 16))[1]
+    end
+    @test masses ≈ expected ./ sum(expected) rtol = 5.0e-6
+
     for width in (1.0e-18, 1.0e-14), distrib in (Uniform(-1, 1), normal)
         _, residuals, _ = initial_targets(0.0, width; distrib, dx = width / 4)
         @test 0.5 .- residuals ≈ fill(inv(width), length(residuals))
@@ -99,6 +110,7 @@ end
     censored_normal = censored(normal, 0.0, 1.0)
     _, residuals, edges = initial_targets(0.0, 1.0; distrib = censored_normal)
     masses = (0.5 .- residuals) .* diff(edges)
+    @test masses ≈ diff([0.0; cdf.(normal, edges[2:(end - 1)]); 1.0])
     @test first(masses) ≈ cdf(normal, edges[2])
     @test last(masses) ≈ ccdf(normal, edges[end - 1])
     @test sum(masses) ≈ 1.0
@@ -115,6 +127,17 @@ end
     mixture = MixtureModel([censored_normal, censored(normal, 0.1, 1.0)], [0.3, 0.7])
     _, mixed_residuals, _ = initial_targets(0.0, 1.0; distrib = mixture)
     @test (0.5 - first(mixed_residuals)) * (edges[2] - edges[1]) ≈ 0.3 * cdf(normal, edges[2])
+
+    inner_mixture = MixtureModel([censored_normal, censored(normal, 0.5, 1.0)])
+    nested_censor = censored(inner_mixture, 0.25, 0.75)
+    _, residuals, edges = initial_targets(0.5, 0.75; distrib = nested_censor)
+    expected = diff([0.5 * cdf(normal, 0.5); cdf.(normal, edges[2:(end - 1)]); 1.0])
+    @test (0.5 .- residuals) .* diff(edges) ≈ expected ./ sum(expected)
+
+    shifted_mixture = 1 + MixtureModel([censored_normal, censored(normal, 0.1, 1.0)])
+    _, residuals, edges = initial_targets(1.1, 2.0; distrib = shifted_mixture)
+    expected = diff([0.5 * cdf(normal, 0.1); cdf.(normal, edges[2:(end - 1)] .- 1); 1.0])
+    @test (0.5 .- residuals) .* diff(edges) ≈ expected ./ sum(expected)
 
     distrib = DiscreteNonParametric([0.0, 0.5, 1.0], [0.25, 0.5, 0.25])
     _, residuals, edges = initial_targets(0.0, 1.0; distrib)

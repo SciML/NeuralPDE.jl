@@ -161,6 +161,16 @@ function _sdepinn_log_add(a, b)
     return isfinite(larger) ? larger + log1p(exp(smaller - larger)) : larger
 end
 
+function _sdepinn_log_quadrature_mass(distrib, lower, upper)
+    width = upper - lower
+    midpoint = lower + width / 2
+    offset = sqrt(3 / 5) * width / 2
+    left = Distributions.logpdf(distrib, midpoint - offset)
+    center = Distributions.logpdf(distrib, midpoint)
+    right = Distributions.logpdf(distrib, midpoint + offset)
+    return log(width) + _sdepinn_log_add(log(5 / 18) + _sdepinn_log_add(left, right), log(4 / 9) + center)
+end
+
 function _sdepinn_log_cell_mass(distrib, lower, upper)
     # Use the smaller tail to keep interval probabilities resolvable when the CDF rounds to one.
     if Distributions.cdf(distrib, lower) > 0.5
@@ -171,11 +181,10 @@ function _sdepinn_log_cell_mass(distrib, lower, upper)
         smaller = Distributions.logcdf(distrib, lower)
     end
     if distrib isa Distributions.ContinuousUnivariateDistribution &&
-            isfinite(larger) && abs(larger - smaller) <= eps(larger) / sqrt(eps(one(larger)))
-        # Close cumulative probabilities give an inaccurate relative difference.
-        width = upper - lower
-        height = Distributions.logpdf(distrib, lower + width / 2)
-        isfinite(height) && return log(width) + height
+            isfinite(larger) && abs(larger - smaller) <= min(sqrt(eps(larger)), 1.0e-3)
+        # Integrate in log space when cancellation dominates the cumulative difference.
+        log_mass = _sdepinn_log_quadrature_mass(distrib, lower, upper)
+        isfinite(log_mass) && return log_mass
     end
     return _sdepinn_log_subtract(larger, smaller)
 end
@@ -191,7 +200,7 @@ _sdepinn_log_atom(distrib::Distributions.DiscreteUnivariateDistribution, x) =
     Distributions.logpdf(distrib, x)
 
 function _sdepinn_log_atom(distrib::Distributions.Censored{<:Any, Distributions.Continuous}, x)
-    return x == distrib.lower || x == distrib.upper ? Distributions.logpdf(distrib, x) : -Inf
+    return _sdepinn_affine_log_atom(zero(x), one(x), distrib, x)
 end
 
 function _sdepinn_mixture_log_mass(log_mass, distrib::Distributions.UnivariateMixture)
@@ -223,21 +232,59 @@ function _sdepinn_affine_preimage(shift, scale, distrib, x)
     return (x - shift) / scale
 end
 
+function _sdepinn_affine_log_atom(shift, scale, distrib, x)
+    return _sdepinn_log_atom(distrib, _sdepinn_affine_preimage(shift, scale, distrib, x))
+end
+
+function _sdepinn_affine_log_atom(
+        shift, scale, distrib::Distributions.Censored{<:Any, Distributions.Continuous}, x
+    )
+    (; lower, upper, uncensored) = distrib
+    if lower !== nothing && x == shift + scale * lower
+        return Distributions.logpdf(distrib, lower)
+    elseif upper !== nothing && x == shift + scale * upper
+        return Distributions.logpdf(distrib, upper)
+    end
+    z = _sdepinn_affine_preimage(shift, scale, distrib, x)
+    if (lower === nothing || lower < z) && (upper === nothing || z < upper)
+        return _sdepinn_affine_log_atom(shift, scale, uncensored, x)
+    end
+    return -Inf
+end
+
+function _sdepinn_affine_log_atom(
+        shift, scale, distrib::Distributions.UnivariateMixture{Distributions.Continuous}, x
+    )
+    return _sdepinn_mixture_log_mass(distrib) do component
+        _sdepinn_affine_log_atom(shift, scale, component, x)
+    end
+end
+
 function _sdepinn_log_atom(distrib::Distributions.LocationScale{<:Any, Distributions.Continuous}, x)
     shift, scale, base = Distributions.params(distrib)
-    return _sdepinn_log_atom(base, _sdepinn_affine_preimage(shift, scale, base, x))
+    return _sdepinn_affine_log_atom(shift, scale, base, x)
 end
 
 function _sdepinn_log_cell_mass(
         distrib::Distributions.LocationScale{<:Any, Distributions.Continuous}, lower, upper
     )
     shift, scale, base = Distributions.params(distrib)
-    a = _sdepinn_affine_preimage(shift, scale, base, lower)
-    b = _sdepinn_affine_preimage(shift, scale, base, upper)
-    scale > 0 && return _sdepinn_log_cell_mass(base, a, b)
+    return _sdepinn_affine_log_cell_mass(shift, scale, base, lower, upper)
+end
+
+function _sdepinn_affine_log_cell_mass(shift, scale, distrib, lower, upper)
+    a = _sdepinn_affine_preimage(shift, scale, distrib, lower)
+    b = _sdepinn_affine_preimage(shift, scale, distrib, upper)
+    scale > 0 && return _sdepinn_log_cell_mass(distrib, a, b)
     # An orientation reversal maps (lower, upper] to [b, a).
-    open_mass = _sdepinn_log_subtract(_sdepinn_log_cell_mass(base, b, a), _sdepinn_log_atom(base, a))
-    return _sdepinn_log_add(open_mass, _sdepinn_log_atom(base, b))
+    open_mass = _sdepinn_log_subtract(_sdepinn_log_cell_mass(distrib, b, a), _sdepinn_log_atom(distrib, a))
+    return _sdepinn_log_add(open_mass, _sdepinn_log_atom(distrib, b))
+end
+
+function _sdepinn_affine_log_cell_mass(shift, scale, distrib::Distributions.UnivariateMixture, lower, upper)
+    return _sdepinn_mixture_log_mass(distrib) do component
+        _sdepinn_affine_log_cell_mass(shift, scale, component, lower, upper)
+    end
 end
 
 function _sdepinn_initial_density(alg::SDEPINN)
