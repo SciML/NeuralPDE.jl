@@ -91,8 +91,10 @@ end
     @test first(masses) ≈ (tail[1] - tail[2]) / (first(tail) - last(tail))
     @test sum(masses) ≈ 1.0
 
-    _, residuals, _ = initial_targets(0.0, 1.0e-18; distrib = Uniform(-1, 1), dx = 2.5e-19)
-    @test 0.5 .- residuals ≈ fill(1.0e18, length(residuals))
+    for width in (1.0e-18, 1.0e-14), distrib in (Uniform(-1, 1), normal)
+        _, residuals, _ = initial_targets(0.0, width; distrib, dx = width / 4)
+        @test 0.5 .- residuals ≈ fill(inv(width), length(residuals))
+    end
 
     censored_normal = censored(normal, 0.0, 1.0)
     _, residuals, edges = initial_targets(0.0, 1.0; distrib = censored_normal)
@@ -100,6 +102,12 @@ end
     @test first(masses) ≈ cdf(normal, edges[2])
     @test last(masses) ≈ ccdf(normal, edges[end - 1])
     @test sum(masses) ≈ 1.0
+
+    _, shifted_residuals, shifted_edges = initial_targets(1.0, 2.0; distrib = 1 + censored_normal)
+    @test (0.5 .- shifted_residuals) .* diff(shifted_edges) ≈ masses
+
+    _, reflected_residuals, reflected_edges = initial_targets(1.0, 2.0; distrib = 2 - censored_normal)
+    @test (0.5 .- reflected_residuals) .* diff(reflected_edges) ≈ reverse(masses)
 
     _, wrapped_residuals, _ = initial_targets(0.0, 1.0; distrib = MixtureModel([censored_normal]))
     @test wrapped_residuals ≈ residuals

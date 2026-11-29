@@ -152,6 +152,15 @@ end
 
 @register_symbolic (ρ::SDEInitialDensity)(x)
 
+function _sdepinn_log_subtract(larger, smaller)
+    return larger <= smaller ? oftype(larger, -Inf) : larger + log(-expm1(smaller - larger))
+end
+
+function _sdepinn_log_add(a, b)
+    larger, smaller = max(a, b), min(a, b)
+    return isfinite(larger) ? larger + log1p(exp(smaller - larger)) : larger
+end
+
 function _sdepinn_log_cell_mass(distrib, lower, upper)
     # Use the smaller tail to keep interval probabilities resolvable when the CDF rounds to one.
     if Distributions.cdf(distrib, lower) > 0.5
@@ -161,15 +170,20 @@ function _sdepinn_log_cell_mass(distrib, lower, upper)
         larger = Distributions.logcdf(distrib, upper)
         smaller = Distributions.logcdf(distrib, lower)
     end
-    difference = larger - smaller
     if distrib isa Distributions.ContinuousUnivariateDistribution &&
-            isfinite(larger) && abs(difference) <= 4eps(larger)
-        # In a narrow cell the two cumulative probabilities can agree to roundoff.
+            isfinite(larger) && abs(larger - smaller) <= eps(larger) / sqrt(eps(one(larger)))
+        # Close cumulative probabilities give an inaccurate relative difference.
         width = upper - lower
         height = Distributions.logpdf(distrib, lower + width / 2)
         isfinite(height) && return log(width) + height
     end
-    return larger == smaller ? oftype(larger, -Inf) : larger + log(-expm1(-difference))
+    return _sdepinn_log_subtract(larger, smaller)
+end
+
+function _sdepinn_log_cell_mass(distrib::Distributions.Uniform, lower, upper)
+    a, b = Distributions.params(distrib)
+    width = min(upper, b) - max(lower, a)
+    return width > 0 ? log(width) - log(b - a) : -Inf
 end
 
 _sdepinn_log_atom(distrib, x) = -Inf
@@ -200,6 +214,30 @@ function _sdepinn_log_atom(distrib::Distributions.UnivariateMixture{Distribution
     return _sdepinn_mixture_log_mass(distrib) do component
         _sdepinn_log_atom(component, x)
     end
+end
+
+function _sdepinn_affine_preimage(shift, scale, distrib, x)
+    a, b = minimum(distrib), maximum(distrib)
+    x == shift + scale * a && return a
+    x == shift + scale * b && return b
+    return (x - shift) / scale
+end
+
+function _sdepinn_log_atom(distrib::Distributions.LocationScale{<:Any, Distributions.Continuous}, x)
+    shift, scale, base = Distributions.params(distrib)
+    return _sdepinn_log_atom(base, _sdepinn_affine_preimage(shift, scale, base, x))
+end
+
+function _sdepinn_log_cell_mass(
+        distrib::Distributions.LocationScale{<:Any, Distributions.Continuous}, lower, upper
+    )
+    shift, scale, base = Distributions.params(distrib)
+    a = _sdepinn_affine_preimage(shift, scale, base, lower)
+    b = _sdepinn_affine_preimage(shift, scale, base, upper)
+    scale > 0 && return _sdepinn_log_cell_mass(base, a, b)
+    # An orientation reversal maps (lower, upper] to [b, a).
+    open_mass = _sdepinn_log_subtract(_sdepinn_log_cell_mass(base, b, a), _sdepinn_log_atom(base, a))
+    return _sdepinn_log_add(open_mass, _sdepinn_log_atom(base, b))
 end
 
 function _sdepinn_initial_density(alg::SDEPINN)
