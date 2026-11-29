@@ -3,6 +3,8 @@ using Test
 
 @testset "Test-3 Additive Noise Test Equation" begin
     using OrdinaryDiffEq, Random, Lux, Optimisers, DiffEqNoiseProcess, Distributions
+    using FastGaussQuadrature: gausshermite
+    using LinearAlgebra: dot
     using OptimizationOptimJL: BFGS
     using MonteCarloMeasurements: Particles, pmean
     Random.seed!(100)
@@ -26,17 +28,22 @@ using Test
     kwargs = (; verbose = true, dt = dt, abstol, maxiters = 300)
     opt = BFGS()
     numensemble = 2000
+    training_rng = copy(Random.default_rng())
+    evaluation_rng = Xoshiro(101)
+    brownian_rng = Xoshiro(102)
 
     sol_1 = solve(
         prob, NNSDE(
-            luxchain, opt; autodiff, numensemble = numensemble, sub_batch = 1, batch = true
+            luxchain, opt; autodiff, numensemble = numensemble, sub_batch = 1,
+            batch = true, rng = copy(training_rng)
         );
         kwargs...
     )
 
     sol_2 = solve(
         prob, NNSDE(
-            luxchain, opt; autodiff, numensemble = numensemble, sub_batch = 10, batch = true
+            luxchain, opt; autodiff, numensemble = numensemble, sub_batch = 10,
+            batch = true, rng = copy(training_rng)
         );
         kwargs...
     )
@@ -62,28 +69,20 @@ using Test
     end
 
     num_samples = 3000
-    num_time_steps = dt
-    z1_samples = rand(Normal(0, 1), num_samples)
-    z2_samples = rand(Normal(0, 1), num_samples)
-    z3_samples = rand(Normal(0, 1), num_samples)
-    z4_samples = rand(Normal(0, 1), num_samples)
-    z5_samples = rand(Normal(0, 1), num_samples)
-    z6_samples = rand(Normal(0, 1), num_samples)
+    draws = rand(evaluation_rng, Normal(0, 1), n_z, num_samples ÷ 2)
+    coefficients = hcat(draws, -draws)
 
     num_time_steps = length(ts)
     W_samples = Array{Float64}(undef, num_time_steps, num_samples)
     for i in 1:num_samples
-        W = WienerProcess(0.0, 1.0)
-        probtemp = NoiseProblem(W, (0.0, 1.0))
+        W = WienerProcess(0.0, 0.0)
+        probtemp = NoiseProblem(W, (0.0, 1.0); seed = rand(brownian_rng, UInt64))
         Np_sol = solve(probtemp; dt = dt)
         W_samples[:, i] = Np_sol.u
     end
 
-    temp_rands = hcat(
-        z1_samples, z2_samples, z3_samples, z4_samples, z5_samples, z6_samples
-    )'
     phi_inputs = [
-        hcat([vcat(ts[j], temp_rands[:, i]) for j in eachindex(ts)]...)
+        hcat([vcat(ts[j], coefficients[:, i]) for j in eachindex(ts)]...)
             for i in 1:num_samples
     ]
 
@@ -105,13 +104,13 @@ using Test
             )
 
             truncated_solution_samples[i, j] = truncated_sol(
-                u₀, ts[i], z1_samples[j], z2_samples[j], z3_samples[j],
-                z4_samples[j], z5_samples[j], z6_samples[j]
+                u₀, ts[i], view(coefficients, :, j)...
             )
         end
     end
 
-    # strong solution tests
+    @test all(==(u₀), @view(analytic_solution_samples[1, :]))
+
     strong_analytic_solution = [
         Particles(analytic_solution_samples[i, :])
             for i in eachindex(ts)
@@ -129,10 +128,12 @@ using Test
             for i in eachindex(ts)
     ]
 
+    # The full Brownian reference uses paths independent of the network inputs.
     error_1 = sum(abs2, strong_analytic_solution .- strong_predicted_solution_1)
     error_2 = sum(abs2, strong_analytic_solution .- strong_predicted_solution_2)
     @test pmean(error_1) > pmean(error_2)
 
+    # The truncated reference uses the same Gaussian coefficients as each prediction.
     error1 = sum(abs2.(strong_predicted_solution_1 .- strong_truncated_solution))
     error2 = sum(abs2.(strong_predicted_solution_2 .- strong_truncated_solution))
     @test pmean(error1) > pmean(error2)
@@ -140,8 +141,21 @@ using Test
     # weak solution tests
     mean_analytic_solution = mean(analytic_solution_samples, dims = 2)
     mean_truncated_solution = mean(truncated_solution_samples, dims = 2)
-    mean_predicted_solution_1 = mean(predicted_solution_samples_1, dims = 2)
-    mean_predicted_solution_2 = mean(predicted_solution_samples_2, dims = 2)
+    @test vec(mean_truncated_solution) ≈ (u₀ .+ β .* ts) ./ sqrt.(1 .+ ts)
+
+    nodes, weights = gausshermite(5; normalize = true)
+    gaussian_grid = Iterators.product(ntuple(_ -> nodes, n_z)...)
+    quadrature_nodes = reshape(stack(gaussian_grid), n_z, :)
+    quadrature_weights = vec(map(prod, Iterators.product(ntuple(_ -> weights, n_z)...)))
+    function predicted_mean(sol)
+        interp = sol.rode_solution.interp
+        return map(ts) do t
+            inputs = vcat(fill(t, 1, length(quadrature_weights)), quadrature_nodes)
+            return dot(quadrature_weights, vec(interp.phi(inputs, interp.θ)))
+        end
+    end
+    mean_predicted_solution_1 = predicted_mean(sol_1)
+    mean_predicted_solution_2 = predicted_mean(sol_2)
 
     # testing over different Z_i sample sizes
     MSE_1 = mean(abs2.(mean_analytic_solution .- pmean(u1)))
