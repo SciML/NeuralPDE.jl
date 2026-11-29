@@ -1,0 +1,67 @@
+using ADTypes: AutoZygote
+using DomainSets: Interval
+using Lux: Lux, Chain, Dense
+using NeuralPDE: AdaptiveActivation, Differential, GridTraining, PDESystem, PhysicsInformedNN,
+    @named, @parameters, @variables, discretize, solve
+using Optimisers: Descent
+using Random: Xoshiro
+using Test: @test, @testset, @test_throws
+using Zygote: Zygote
+
+@testset "AdaptiveActivation preserves batch shape and Float32 precision" begin
+    x = Float32[1 0 -1; 0 0.5 2]
+    layer = AdaptiveActivation(3, 1 / 3)
+    ps, st = Lux.setup(Xoshiro(1), layer)
+    y, new_st = layer(x, ps, st)
+    @test size(y) == size(x)
+    @test eltype(y) === Float32
+    @test y == x
+    @test new_st == st
+
+    scaled = AdaptiveActivation(3, 0.5, abs2)
+    ps, st = Lux.setup(Xoshiro(1), scaled)
+    @test first(scaled(x, ps, st)) == abs2.(1.5f0 .* x)
+    @test_throws ArgumentError AdaptiveActivation(0, 1 / 3)
+    @test_throws ArgumentError AdaptiveActivation(3, Inf)
+
+    double_precision = AdaptiveActivation(49, 1 / 49; T = Float64)
+    @test first(Lux.setup(Xoshiro(1), double_precision)).multiplier == [1.0]
+
+    adaptive = Chain(
+        Dense(2 => 3), AdaptiveActivation(3, 1 / 3, abs2),
+        Dense(3 => 4), AdaptiveActivation(3, 1 / 3, abs2), Dense(4 => 1)
+    )
+    plain = Chain(Dense(2 => 3, abs2), Dense(3 => 4, abs2), Dense(4 => 1))
+    adaptive_out, _ = adaptive(x, Lux.setup(Xoshiro(2), adaptive)...)
+    plain_out, _ = plain(x, Lux.setup(Xoshiro(2), plain)...)
+    @test size(adaptive_out) == (1, 3)
+    @test eltype(adaptive_out) === Float32
+    @test adaptive_out == plain_out
+end
+
+@testset "PhysicsInformedNN trains the activation multiplier" begin
+    @parameters x
+    @variables u(..)
+    equation = Differential(x)(u(x)) ~ 2.0
+    boundaries = [u(0.0) ~ 0.0]
+    domains = [x ∈ Interval(0.0, 1.0)]
+    @named system = PDESystem(equation, boundaries, domains, [x], [u(x)])
+
+    chain = Chain(
+        Dense(1 => 1; use_bias = false, init_weight = (_, dims...) -> fill(3.0, dims)),
+        AdaptiveActivation(3, 1 / 3; T = Float64)
+    )
+    disc = PhysicsInformedNN(chain, GridTraining(0.25); rng = Xoshiro(3))
+    prob = discretize(system, disc; adtype = AutoZygote())
+    objective(θ) = prob.f(θ, prob.p)
+
+    # With u(x) = 3mx the objective is (3m - 2)^2 and the boundary loss is zero.
+    @test prob.u0 == [3.0, 1.0]
+    @test objective(prob.u0) ≈ 1.0 atol = 1.0e-7
+    gradient = only(Zygote.gradient(objective, prob.u0))
+    @test gradient[2] ≈ 6.0 atol = 1.0e-6
+
+    solution = solve(prob, Descent(0.01); maxiters = 1, save_best = false)
+    @test solution.original_sol.u[2] ≈ 0.94 atol = 1.0e-7
+    @test objective(solution.original_sol.u) < objective(prob.u0)
+end

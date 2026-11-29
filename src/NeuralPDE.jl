@@ -128,6 +128,7 @@ include("pino_ode_solve.jl")
 include("bpinn_types.jl")
 
 include("dgm.jl")
+include("networks.jl")
 include("NN_SDE_solve.jl")
 include("NN_SDE_weaksolve.jl")
 
@@ -141,6 +142,7 @@ export SDEPINN
 export PhysicsInformedNN, FiniteDifferenceDerivative, EnzymeForwardDerivative
 export BPINNsolution
 export DeepGalerkin
+export AdaptiveActivation
 
 export GridTraining, StochasticTraining, QuadratureTraining, QuasiRandomTraining,
     WeightedIntervalTraining
