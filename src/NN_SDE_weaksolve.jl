@@ -180,6 +180,28 @@ function _sdepinn_log_atom(distrib::Distributions.Censored{<:Any, Distributions.
     return x == distrib.lower || x == distrib.upper ? Distributions.logpdf(distrib, x) : -Inf
 end
 
+function _sdepinn_mixture_log_mass(log_mass, distrib::Distributions.UnivariateMixture)
+    log_masses = [
+        log(p) + log_mass(component)
+            for (component, p) in zip(Distributions.components(distrib), Distributions.probs(distrib))
+            if !iszero(p)
+    ]
+    scale = maximum(log_masses)
+    return isfinite(scale) ? scale + log(sum(mass -> exp(mass - scale), log_masses)) : scale
+end
+
+function _sdepinn_log_cell_mass(distrib::Distributions.UnivariateMixture, lower, upper)
+    return _sdepinn_mixture_log_mass(distrib) do component
+        _sdepinn_log_cell_mass(component, lower, upper)
+    end
+end
+
+function _sdepinn_log_atom(distrib::Distributions.UnivariateMixture{Distributions.Continuous}, x)
+    return _sdepinn_mixture_log_mass(distrib) do component
+        _sdepinn_log_atom(component, x)
+    end
+end
+
 function _sdepinn_initial_density(alg::SDEPINN)
     (; distrib, x_0, x_end, dx) = alg
     x_0 < x_end || throw(ArgumentError("`x_0` must be smaller than `x_end`."))
@@ -187,8 +209,14 @@ function _sdepinn_initial_density(alg::SDEPINN)
     points = T(x_0):T(dx):T(x_end)
     # The midpoints separate the existing training nodes into cells that cover the domain.
     S = promote_type(Float64, T)
-    boundaries = [S(a) + (S(b) - S(a)) / 2 for (a, b) in zip(points, Iterators.drop(points, 1))]
+    boundaries = map(zip(points, Iterators.drop(points, 1))) do (a, b)
+        midpoint = S(a) + (S(b) - S(a)) / 2
+        a < midpoint < b || throw(ArgumentError("The spatial grid is too fine to separate adjacent cells."))
+        return midpoint
+    end
     edges = [x_0; boundaries; x_end]
+    widths = diff(edges)
+    all(>(0), widths) || throw(ArgumentError("The spatial grid must have positive cell widths."))
     log_masses = _sdepinn_log_cell_mass.(Ref(distrib), edges[1:(end - 1)], edges[2:end])
     # CDF differences account for (lower, upper]; include an atom at the left endpoint if present.
     left_atom = _sdepinn_log_atom(distrib, x_0)
@@ -196,7 +224,7 @@ function _sdepinn_initial_density(alg::SDEPINN)
     isfinite(scale) || throw(ArgumentError("`distrib` must assign positive mass to [x_0, x_end]."))
     masses = exp.(log_masses .- scale)
     masses[1] += exp(left_atom - scale)
-    values = (masses ./ sum(masses)) ./ diff(edges)
+    values = (masses ./ sum(masses)) ./ widths
     return SDEInitialDensity(boundaries, values)
 end
 
