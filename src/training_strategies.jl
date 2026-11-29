@@ -237,6 +237,10 @@ function QuadratureTraining(;
     return QuadratureTraining(quadrature_alg, reltol, abstol, maxiters, batch)
 end
 
+# Preserve the device contract of algorithms that do not use Cubature's host buffers.
+_requires_host_quadrature(::SciMLBase.AbstractIntegralAlgorithm) = false
+_requires_host_quadrature(::CubatureJLh) = true
+
 function get_loss_function(
         init_params, loss_function, lb, ub, eltypeθ,
         strategy::QuadratureTraining; τ = nothing
@@ -256,17 +260,26 @@ function get_loss_function(
         loss_,
         θ,
     ) -> begin
+        host_quadrature = _requires_host_quadrature(strategy.quadrature_alg) &&
+            !(dev isa CPUDevice) && θ isa AbstractArray
         function integrand(x, θ)
-            x = _adapt_preserving_eltype(dev, EltypeAdaptor{eltypeθ}()(x))
-            θ = _adapt_preserving_eltype(dev, θ)
-            isempty(x) && return cdev(similar(x, recursive_eltype(θ), 0))
+            x = if host_quadrature
+                _adapt_preserving_eltype(dev, EltypeAdaptor{eltypeθ}()(x))
+            else
+                x |> dev |> EltypeAdaptor{eltypeθ}()
+            end
+            if isempty(x)
+                prototype = similar(x, recursive_eltype(θ), 0)
+                return host_quadrature ? cdev(prototype) : prototype
+            end
+            θ_device = host_quadrature ? _adapt_preserving_eltype(dev, θ) : θ
+            values = sum(abs2, view(loss_(x, θ_device), 1, :), dims = 2) #./ size_x
             # CPU quadrature backends apply their Jacobian and accumulate on the host.
-            return _adapt_preserving_eltype(
-                cdev, sum(abs2, view(loss_(x, θ), 1, :), dims = 2)
-            ) #./ size_x
+            return host_quadrature ? _adapt_preserving_eltype(cdev, values) : values
         end
         integral_function = BatchIntegralFunction(integrand, max_batch = strategy.batch)
-        prob = IntegralProblem(integral_function, (lb, ub), _adapt_preserving_eltype(cdev, θ))
+        parameters = host_quadrature ? _adapt_preserving_eltype(cdev, θ) : θ
+        prob = IntegralProblem(integral_function, (lb, ub), parameters)
         return solve(
             prob, strategy.quadrature_alg; strategy.reltol, strategy.abstol,
             strategy.maxiters
