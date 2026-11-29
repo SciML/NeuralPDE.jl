@@ -49,7 +49,7 @@ function laplacian(net::StatefulLuxLayer, xyt)
     d2x .+ d2y
 end
 
-function pde_residual(u, v, xyt, α, f_vals)
+function pde_residual(u, v, xyt, α, f_vals, time_span)
     u_pred = u(xyt)
     v_pred = v(xyt)
     _, _, ∂u_∂t = first_derivs(u, xyt)
@@ -57,8 +57,9 @@ function pde_residual(u, v, xyt, α, f_vals)
     ∇²u = laplacian(u, xyt)
     ∇²v = laplacian(v, xyt)
 
-    res_u = ∂u_∂t .- (T(1.0) .+ u_pred.^2 .* v_pred .- T(4.4) .* u_pred .+ α .* ∇²u .+ f_vals)
-    res_v = ∂v_∂t .- (T(3.4) .* u_pred .- u_pred.^2 .* v_pred .+ α .* ∇²v)
+    forcing = reshape(f_vals, 1, :)
+    res_u = ∂u_∂t ./ time_span .- (T(1.0) .+ u_pred .^ 2 .* v_pred .- T(4.4) .* u_pred .+ α .* ∇²u .+ forcing)
+    res_v = ∂v_∂t ./ time_span .- (T(3.4) .* u_pred .- u_pred .^ 2 .* v_pred .+ α .* ∇²v)
     res_u, res_v
 end
 
@@ -80,12 +81,12 @@ end
 function loss_fn(model, ps, st, data)
     u_net = StatefulLuxLayer{true}(model.u, ps.u, st.u)
     v_net = StatefulLuxLayer{true}(model.v, ps.v, st.v)
-    pde_xyt, ic_data, bc_data, denorm, α = data
+    pde_xyt, ic_data, bc_data, denorm, α, time_span = data
 
     actual = denorm(pde_xyt)
     fvals = f_batch(actual)
 
-    res_u, res_v = pde_residual(u_net, v_net, pde_xyt, α, fvals)
+    res_u, res_v = pde_residual(u_net, v_net, pde_xyt, α, fvals, time_span)
     loss_pde = mean(abs2, res_u) + mean(abs2, res_v)
 
     ic_xyt, u_ic, v_ic = ic_data
@@ -158,7 +159,7 @@ function train_brusselator!()
 
     for (i, (xyt, ic, bc)) in enumerate(zip(Iterators.cycle(pde_loader), Iterators.cycle(ic_loader), Iterators.cycle(bc_loader)))
         Optimisers.adjust!(train_state.optimizer_state, lr(i))
-        data = (xyt, ic, bc, denormalizer, α)
+        data = (xyt, ic, bc, denormalizer, α, tspan[2] - tspan[1])
 
         loss, st_new, stats = Lux.Training.single_train_step!(AutoEnzyme(), loss_fn, data, train_state; return_gradients=Val(false))
         train_state = Lux.Training.TrainState(train_state.model, train_state.parameters, st_new, train_state.optimizer_state)
@@ -174,8 +175,6 @@ function train_brusselator!()
 
     return train_state, normalizer, denormalizer
 end
-
-train_state, norm, denorm = train_brusselator!()
 
 function visualize_brusselator(train_state, normalizer, denormalizer)
     xs = range(0f0, 1f0; length=50)
@@ -221,4 +220,7 @@ function visualize_brusselator(train_state, normalizer, denormalizer)
     println("Saved U to brusselator_U.gif and V to brusselator_V.gif")
 end
 
-visualize_brusselator(train_state, norm, denorm)
+if abspath(PROGRAM_FILE) == @__FILE__
+    train_state, norm, denorm = train_brusselator!()
+    visualize_brusselator(train_state, norm, denorm)
+end
