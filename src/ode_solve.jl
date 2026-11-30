@@ -1,8 +1,46 @@
+"""
+    NeuralPDEAlgorithm
+
+Abstract supertype for NeuralPDE's ODE algorithms. A concrete subtype must
+provide the corresponding `SciMLBase.__solve` method for an
+`SciMLBase.AbstractODEProblem` and return a solution supporting the SciMLBase
+callable-solution interface.
+
+# Fields
+
+This abstract type has no fields. Concrete algorithms define the solver
+configuration consumed by their `SciMLBase.__solve` method.
+
+# Extension Rules
+
+Implement `SciMLBase.__solve(prob::SciMLBase.AbstractODEProblem, alg::MyAlgorithm;
+kwargs...)` and return a SciMLBase solution. Define
+`SciMLBase.allowscomplex(::MyAlgorithm)` when the algorithm supports complex-valued
+training and interpolation. This is a developer interface; users should select a
+concrete algorithm such as [`NNODE`](@ref) or [`PINOODE`](@ref).
+
+# Example
+
+```julia
+using SciMLBase: AbstractODEProblem, ReturnCode, build_solution
+
+struct MyAlgorithm <: NeuralPDE.NeuralPDEAlgorithm end
+
+function SciMLBase.__solve(
+        prob::SciMLBase.AbstractODEProblem, ::MyAlgorithm; kwargs...
+    )
+    t = collect(prob.tspan)
+    u = fill(prob.u0, length(t))
+    return build_solution(prob, MyAlgorithm(), t, u;
+        dense = false, retcode = ReturnCode.Success)
+end
+```
+"""
 abstract type NeuralPDEAlgorithm <: SciMLBase.AbstractODEAlgorithm end
 
 """
     NNODE(chain, opt, init_params = nothing; strategy = nothing, autodiff = false,
-        batch = true, param_estim = false, additional_loss = nothing,
+        batch = true, ode_batch_eval = false, param_estim = false, additional_loss = nothing,
         dataset = [], estim_collocate = false, kwargs...)
 
 Algorithm for solving ordinary differential equations using a neural network. This is a
@@ -44,6 +82,9 @@ standard `ODEProblem`.
            neural network is done at individual time points one at a time. This is not
            applicable to `QuadratureTraining` where `batch` is passed in the `strategy`
            which is the number of points it can parallelly compute the integrand.
+* `ode_batch_eval`: Whether the ODE right-hand side accepts batched state and time arrays.
+                    Defaults to `false`. GPU execution enables batched evaluation
+                    automatically.
 * `param_estim`: Boolean to indicate whether parameters of the differential equations are
                  learnt along with parameters of the neural network.
 * `strategy`: The training strategy used to choose the points for the evaluations.
@@ -88,12 +129,13 @@ Lagaris, Isaac E., Aristidis Likas, and Dimitrios I. Fotiadis. "Artificial neura
 for solving ordinary and partial differential equations." IEEE Transactions on Neural
 Networks 9, no. 5 (1998): 987-1000.
 """
-@concrete struct NNODE
+@concrete struct NNODE <: NeuralPDEAlgorithm
     chain <: AbstractLuxLayer
     opt
     init_params
     autodiff::Bool
     batch
+    ode_batch_eval::Bool
     strategy <: Union{Nothing, AbstractTrainingStrategy}
     param_estim
     additional_loss <: Union{Nothing, Function}
@@ -102,12 +144,16 @@ Networks 9, no. 5 (1998): 987-1000.
     kwargs
 end
 
-function NNODE(chain, opt, init_params = nothing; strategy = nothing, autodiff = false,
-        batch = true, param_estim = false, additional_loss = nothing,
-        dataset = [], estim_collocate = false, kwargs...)
+function NNODE(
+        chain, opt, init_params = nothing; strategy = nothing, autodiff = false,
+        batch = true, ode_batch_eval = false, param_estim = false, additional_loss = nothing,
+        dataset = [], estim_collocate = false, kwargs...
+    )
     chain isa AbstractLuxLayer || (chain = FromFluxAdaptor()(chain))
-    return NNODE(chain, opt, init_params, autodiff, batch,
-        strategy, param_estim, additional_loss, dataset, estim_collocate, kwargs)
+    return NNODE(
+        chain, opt, init_params, autodiff, batch, ode_batch_eval,
+        strategy, param_estim, additional_loss, dataset, estim_collocate, kwargs
+    )
 end
 
 """
@@ -152,8 +198,9 @@ end
 
 (f::ODEPhi)(dev, t::Number, θ) = dev(f.u0) .+ (t .- f.t0) .* f.smodel(dev([t]), θ.depvar)
 
-(f::ODEPhi)(dev, t::AbstractVector, θ) = dev(f.u0) .+ (t' .- f.t0) .* f.smodel(t', θ.depvar)
-
+function (f::ODEPhi)(dev, t::AbstractVector, θ)
+    return dev(f.u0) .+ (t' .- f.t0) .* f.smodel(t', θ.depvar)
+end
 """
     ode_dfdx(phi, t, θ, autodiff)
 
@@ -166,9 +213,17 @@ function ode_dfdx(phi::ODEPhi, t, θ, autodiff::Bool)
         t isa Number && return ForwardDiff.derivative(Base.Fix2(phi, θ), t)
         return ForwardDiff.jacobian(Base.Fix2(phi, θ), t)
     end
-    ϵ = sqrt(eps(eltype(t)))
+    ϵ = sqrt(max(eps(eltype(t)), eps(real(eltype(θ)))))
     return (phi(t .+ ϵ, θ) .- phi(t, θ)) ./ ϵ
 end
+
+abstract type AbstractBatchedRHS end
+
+struct BatchedRHS{F} <: AbstractBatchedRHS
+    f::F
+end
+
+@inline (rhs::BatchedRHS)(u, p, t) = rhs.f(u, p, t)
 
 """
     inner_loss(phi, f, autodiff, t, θ, p, param_estim)
@@ -177,13 +232,70 @@ Simple L2 inner loss at a time `t` with parameters `θ` of the neural network.
 """
 function inner_loss end
 
+function inner_loss(
+        phi::ODEPhi{<:Number}, f::AbstractBatchedRHS, autodiff::Bool,
+        ts::AbstractVector, θ, p, param_estim::Bool
+    )
+    p_ = param_estim ? θ.p : p
+    dev = safe_get_device(θ)
+
+    out_matrix = phi(dev, ts, θ)
+    out = vec(out_matrix)
+    fs = vec(f(out, p_, ts))
+
+    dxdtguess = if autodiff
+        vec(ode_dfdx(phi, ts, θ, true))
+    else
+        ϵ = sqrt(max(eps(eltype(ts)), eps(real(eltype(θ)))))
+        vec((phi(dev, ts .+ ϵ, θ) .- out_matrix) ./ ϵ)
+    end
+
+    length(fs) == length(dxdtguess) ||
+        throw(
+        DimensionMismatch(
+            "Batched scalar RHS returned $(length(fs)) values; " *
+                "expected $(length(dxdtguess))."
+        )
+    )
+
+    return sum(abs2, fs .- dxdtguess) / length(ts)
+end
+
+function inner_loss(
+        phi::ODEPhi, f::AbstractBatchedRHS, autodiff::Bool,
+        ts::AbstractVector, θ, p, param_estim::Bool
+    )
+    p_ = param_estim ? θ.p : p
+    dev = safe_get_device(θ)
+
+    out = phi(dev, ts, θ)
+    fs = f(out, p_, ts)
+
+    dxdtguess = if autodiff
+        ode_dfdx(phi, ts, θ, true)
+    else
+        ϵ = sqrt(max(eps(eltype(ts)), eps(real(eltype(θ)))))
+        (phi(dev, ts .+ ϵ, θ) .- out) ./ ϵ
+    end
+
+    size(fs) == size(dxdtguess) ||
+        throw(
+        DimensionMismatch(
+            "Batched RHS returned size $(size(fs)); expected $(size(dxdtguess))."
+        )
+    )
+    return sum(abs2, fs .- dxdtguess) / length(ts)
+end
+
+
 function inner_loss(phi::ODEPhi, f, autodiff::Bool, t::Number, θ, p, param_estim::Bool)
     p_ = param_estim ? θ.p : p
     return sum(abs2, ode_dfdx(phi, t, θ, autodiff) .- f(phi(t, θ), p_, t))
 end
 
 function inner_loss(
-        phi::ODEPhi, f, autodiff::Bool, t::AbstractVector, θ, p, param_estim::Bool)
+        phi::ODEPhi, f, autodiff::Bool, t::AbstractVector, θ, p, param_estim::Bool
+    )
     p_ = param_estim ? θ.p : p
     out = phi(t, θ)
     fs = if phi.u0 isa Number
@@ -200,8 +312,10 @@ end
 
 Representation of the loss function, parametric on the training strategy `strategy`.
 """
-function generate_loss(strategy::QuadratureTraining, phi, f, autodiff::Bool, tspan, p,
-        batch, param_estim::Bool)
+function generate_loss(
+        strategy::QuadratureTraining, phi, f, autodiff::Bool, tspan, p,
+        batch, ode_batch_eval, param_estim::Bool
+    )
     integrand(t::Number, θ) = abs2(inner_loss(phi, f, autodiff, t, θ, p, param_estim))
 
     function integrand(ts, θ)
@@ -211,8 +325,10 @@ function generate_loss(strategy::QuadratureTraining, phi, f, autodiff::Bool, tsp
     function loss(θ, _)
         intf = BatchIntegralFunction(integrand, max_batch = strategy.batch)
         intprob = IntegralProblem(intf, (tspan[1], tspan[2]), θ)
-        sol = solve(intprob, strategy.quadrature_alg; strategy.abstol,
-            strategy.reltol, strategy.maxiters)
+        sol = solve(
+            intprob, strategy.quadrature_alg; strategy.abstol,
+            strategy.reltol, strategy.maxiters
+        )
         return sol.u
     end
 
@@ -220,21 +336,37 @@ function generate_loss(strategy::QuadratureTraining, phi, f, autodiff::Bool, tsp
 end
 
 function generate_loss(
-        strategy::GridTraining, phi, f, autodiff::Bool, tspan, p, batch, param_estim::Bool)
-    ts = tspan[1]:(strategy.dx):tspan[2]
+        strategy::GridTraining, phi, f, autodiff::Bool, tspan, p, batch, ode_batch_eval, param_estim::Bool
+    )
+    ts = collect(tspan[1]:(strategy.dx):tspan[2])
     autodiff && throw(ArgumentError("autodiff not supported for GridTraining."))
-    batch && return (θ, _) -> inner_loss(phi, f, autodiff, ts, θ, p, param_estim)
-    return (θ, _) -> sum([inner_loss(phi, f, autodiff, t, θ, p, param_estim) for t in ts])
+    if batch
+        return (θ, _) -> begin
+            dev = safe_get_device(θ)
+            batch_f = ode_batch_eval || dev != cdev ? BatchedRHS(f) : f
+            inner_loss(phi, batch_f, autodiff, safe_expand(dev, ts), θ, p, param_estim)
+        end
+    else
+        return (θ, _) -> sum([inner_loss(phi, f, autodiff, t, θ, p, param_estim) for t in ts])
+    end
 end
 
-function generate_loss(strategy::StochasticTraining, phi, f, autodiff::Bool, tspan, p,
-        batch, param_estim::Bool)
+function generate_loss(
+        strategy::StochasticTraining, phi, f, autodiff::Bool, tspan, p,
+        batch, ode_batch_eval, param_estim::Bool
+    )
     autodiff && throw(ArgumentError("autodiff not supported for StochasticTraining."))
-    return (θ, _) -> begin
+    return (
+        θ,
+        _,
+    ) -> begin
         T = promote_type(eltype(tspan[1]), eltype(tspan[2]))
         ts = (tspan[2] - tspan[1]) .* rand(T, strategy.points) .+ tspan[1]
         if batch
-            inner_loss(phi, f, autodiff, ts, θ, p, param_estim)
+            dev = safe_get_device(θ)
+            ts = safe_expand(dev, ts)
+            batch_f = ode_batch_eval || dev != cdev ? BatchedRHS(f) : f
+            inner_loss(phi, batch_f, autodiff, ts, θ, p, param_estim)
         else
             sum([inner_loss(phi, f, autodiff, t, θ, p, param_estim) for t in ts])
         end
@@ -243,7 +375,8 @@ end
 
 function generate_loss(
         strategy::WeightedIntervalTraining, phi, f, autodiff::Bool, tspan, p,
-        batch, param_estim::Bool)
+        batch, ode_batch_eval, param_estim::Bool
+    )
     autodiff && throw(ArgumentError("autodiff not supported for WeightedIntervalTraining."))
     minT, maxT = tspan
     weights = strategy.weights ./ sum(strategy.weights)
@@ -253,18 +386,31 @@ function generate_loss(
     ts = eltype(difference)[]
     for (index, item) in enumerate(weights)
         temp_data = rand(1, trunc(Int, strategy.points * item)) .* difference .+ minT .+
-                    ((index - 1) * difference)
+            ((index - 1) * difference)
         append!(ts, temp_data)
     end
 
-    batch && return (θ, _) -> inner_loss(phi, f, autodiff, ts, θ, p, param_estim)
-    return (θ, _) -> sum([inner_loss(phi, f, autodiff, t, θ, p, param_estim) for t in ts])
+    if batch
+        return (θ, _) -> begin
+            dev = safe_get_device(θ)
+            batch_f = ode_batch_eval || dev != cdev ? BatchedRHS(f) : f
+            inner_loss(phi, batch_f, autodiff, safe_expand(dev, ts), θ, p, param_estim)
+        end
+    else
+        return (θ, _) -> sum([inner_loss(phi, f, autodiff, t, θ, p, param_estim) for t in ts])
+    end
 end
 
 function evaluate_tstops_loss(phi, f, autodiff::Bool, tstops, p, batch, param_estim::Bool)
     batch && return (θ, _) -> inner_loss(phi, f, autodiff, tstops, θ, p, param_estim)
-    return (θ, _) -> sum([inner_loss(phi, f, autodiff, t, θ, p, param_estim)
-                          for t in tstops])
+    return (
+        θ, _,
+    ) -> sum(
+        [
+            inner_loss(phi, f, autodiff, t, θ, p, param_estim)
+                for t in tstops
+        ]
+    )
 end
 
 function generate_loss(::QuasiRandomTraining, phi, f, autodiff::Bool, tspan)
@@ -277,8 +423,13 @@ L2 loss (needed for ODE parameter estimation).
 """
 function generate_L2lossData(dataset, phi, n_output)
     isempty(dataset) && return 0
-    return (θ, _) -> sum(sum(abs2, phi(dataset[end - 1], θ)[i, :] .- dataset[i])
-    for i in 1:n_output)
+    return (
+        θ,
+        _,
+    ) -> sum(
+        sum(abs2, phi(dataset[end - 1], θ)[i, :] .- dataset[i])
+            for i in 1:n_output
+    )
 end
 
 """
@@ -290,23 +441,27 @@ function generate_L2loss2(f, autodiff, dataset, phi, n_output)
     û = dataset[1:(end - 2)]
     quadrature_weights = dataset[end]
 
-    function L2loss2(θ, _)
+    return function L2loss2(θ, _)
         nnsol = ode_dfdx(phi, t, θ, autodiff)
         ode_params = θ.p
 
         physsol = if n_output == 1
             [f(û[1][i], ode_params, tᵢ) for (i, tᵢ) in enumerate(t)]
         else
-            [f([û[j][i] for j in 1:(length(dataset) - 2)], ode_params, tᵢ)
-             for (i, tᵢ) in enumerate(t)]
+            [
+                f([û[j][i] for j in 1:(length(dataset) - 2)], ode_params, tᵢ)
+                    for (i, tᵢ) in enumerate(t)
+            ]
         end
         # form of NN output matrix output dim x n
         deri_physsol = reduce(hcat, physsol)
 
         # Quadrature is applied on timewise losses
         # Gridtraining/trapezoidal rule quadrature_weights is dt.*ones(T, length(t))
-        return sum(sum(abs2.(nnsol[i, :] .- deri_physsol[i, :]) .* quadrature_weights)
-        for i in 1:n_output)
+        return sum(
+            sum(abs2.(nnsol[i, :] .- deri_physsol[i, :]) .* quadrature_weights)
+                for i in 1:n_output
+        )
     end
 end
 
@@ -328,14 +483,17 @@ function (f::NNODEInterpolation)(t::Vector, idxs, ::Type{Val{0}}, p, continuity)
     return DiffEqArray([out[idxs, i] for i in axes(out, 2)], t)
 end
 
-function (sol::ODESolution{T, N, U, U2, D, T2, R, D2, P, A})(
-        t::AbstractVector{<:Number}, ::Type{deriv}, idxs::Nothing,
-        continuity) where {T, N, U, U2, D, T2, R, D2, P, A <: NNODE, deriv}
-    sol.interp(t, idxs, deriv, sol.prob.p, continuity)
-end
-
 SciMLBase.interp_summary(::NNODEInterpolation) = "Trained neural network interpolation"
 SciMLBase.allowscomplex(::NNODE) = true
+
+# `solve` merges an empty `CallbackSet` into the `__solve` keyword arguments; anything
+# else cannot be honored because these solvers train a network instead of integrating.
+function check_no_integrator_callback(callback, solver::String)
+    callback === nothing && return nothing
+    callback isa SciMLBase.CallbackSet && isempty(callback.continuous_callbacks) &&
+        isempty(callback.discrete_callbacks) && return nothing
+    return error("$solver does not support DiffEq callbacks")
+end
 
 function SciMLBase.__solve(
         prob::SciMLBase.AbstractODEProblem,
@@ -350,13 +508,17 @@ function SciMLBase.__solve(
         verbose = false,
         saveat = nothing,
         maxiters = nothing,
-        tstops = nothing
-)
+        tstops = nothing,
+        callback = nothing
+    )
+    check_no_integrator_callback(callback, "NNODE")
     (; u0, tspan, f, p) = prob
     t0 = tspan[1]
     # add estim_collocate, dataset (or nothing) in NNODE
-    (; param_estim, estim_collocate, dataset, chain, opt, autodiff,
-    init_params, batch, additional_loss, estim_collocate) = alg
+    (;
+        param_estim, estim_collocate, dataset, chain, opt, autodiff,
+        init_params, batch, ode_batch_eval, additional_loss, estim_collocate,
+    ) = alg
 
     phi, init_params = generate_phi_θ(chain, t0, u0, init_params)
 
@@ -364,6 +526,15 @@ function SciMLBase.__solve(
         error("QuadratureTraining cannot be used with complex parameters. Use other strategies.")
 
     init_params = if alg.param_estim
+        if p isa Tuple
+            throw(
+                ArgumentError(
+                    "NNODE received tuple parameters for parameter estimation. " *
+                        "Pass a numeric vector such as [a, b] as the ODEProblem parameters."
+                )
+            )
+        end
+
         ComponentArray(; depvar = init_params, p)
     else
         ComponentArray(; depvar = init_params)
@@ -375,18 +546,20 @@ function SciMLBase.__solve(
         if dt !== nothing
             GridTraining(dt)
         else
-            QuadratureTraining(; quadrature_alg = QuadGKJL(),
+            QuadratureTraining(;
+                quadrature_alg = QuadGKJL(),
                 reltol = convert(eltype(u0), reltol), abstol = convert(eltype(u0), abstol),
-                maxiters, batch = 0)
+                maxiters, batch = 0
+            )
         end
     else
         alg.strategy
     end
 
-    inner_f = generate_loss(strategy, phi, f, autodiff, tspan, p, batch, param_estim)
+    inner_f = generate_loss(strategy, phi, f, autodiff, tspan, p, batch, ode_batch_eval, param_estim)
 
     if !isempty(dataset) &&
-       (length(dataset) < 3 || !(dataset isa Vector{<:Vector{<:AbstractFloat}}))
+            (length(dataset) < 3 || !(dataset isa Vector{<:Vector{<:AbstractFloat}}))
         error("Invalid dataset. The dataset would be a timeseries (x̂,t,W) with type: Vector{Vector{AbstractFloat}")
     end
 
@@ -415,7 +588,8 @@ function SciMLBase.__solve(
         if tstops !== nothing
             num_tstops_points = length(tstops)
             tstops_loss_func = evaluate_tstops_loss(
-                phi, f, autodiff, tstops, p, batch, param_estim)
+                phi, f, autodiff, tstops, p, batch, param_estim
+            )
             tstops_loss = tstops_loss_func(θ, phi)
             if strategy isa GridTraining
                 num_original_points = length(tspan[1]:(strategy.dx):tspan[2])
@@ -436,7 +610,7 @@ function SciMLBase.__solve(
     optf = OptimizationFunction(total_loss, opt_algo)
 
     plen = maxiters === nothing ? 6 : ndigits(maxiters)
-    callback = function (p, l)
+    progress_callback = function (p, l)
         if verbose
             if maxiters === nothing
                 @printf("[NNODE]\tIter: [%*d]\tLoss: %g\n", plen, p.iter, l)
@@ -448,17 +622,17 @@ function SciMLBase.__solve(
     end
 
     optprob = OptimizationProblem(optf, init_params)
-    res = solve(optprob, opt; callback, maxiters, alg.kwargs...)
+    res = solve(optprob, opt; callback = progress_callback, maxiters, alg.kwargs...)
 
     #solutions at timepoints
     if saveat isa Number
-        ts = tspan[1]:saveat:tspan[2]
+        ts = collect(tspan[1]:saveat:tspan[2])
     elseif saveat isa AbstractArray
         ts = saveat
     elseif dt !== nothing
-        ts = tspan[1]:dt:tspan[2]
+        ts = collect(tspan[1]:dt:tspan[2])
     elseif save_everystep
-        ts = range(tspan[1], tspan[2], length = 100)
+        ts = collect(range(tspan[1], tspan[2], length = 100))
     else
         ts = [tspan[1], tspan[2]]
     end
@@ -469,13 +643,16 @@ function SciMLBase.__solve(
         u = [phi(t, res.u) for t in ts]
     end
 
-    sol = SciMLBase.build_solution(prob, alg, ts, u; k = res, dense = true,
+    sol = SciMLBase.build_solution(
+        prob, alg, ts, u; k = res, dense = true,
         interp = NNODEInterpolation(phi, res.u), calculate_error = false,
-        retcode = ReturnCode.Success, original = res, resid = res.objective)
+        retcode = ReturnCode.Success, original = res, resid = res.objective
+    )
 
     SciMLBase.has_analytic(prob.f) &&
         SciMLBase.calculate_solution_errors!(
-            sol; timeseries_errors = true, dense_errors = false)
+        sol; timeseries_errors = true, dense_errors = false
+    )
 
     return sol
 end

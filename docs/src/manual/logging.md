@@ -1,5 +1,0 @@
-# Logging Utilities
-
-```@docs
-LogOptions
-```

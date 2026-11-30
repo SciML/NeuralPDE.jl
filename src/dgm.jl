@@ -7,8 +7,10 @@
     init_bias
 end
 
-function DGMLSTMLayer(in_dims::Int, out_dims::Int, activation1, activation2;
-        init_weight = glorot_uniform, init_bias = zeros32)
+function DGMLSTMLayer(
+        in_dims::Int, out_dims::Int, activation1, activation2;
+        init_weight = glorot_uniform, init_bias = zeros32
+    )
     return DGMLSTMLayer(activation1, activation2, in_dims, out_dims, init_weight, init_bias)
 end
 
@@ -25,7 +27,7 @@ function initialparameters(rng::AbstractRNG, l::DGMLSTMLayer)
         bz = l.init_bias(rng, l.out_dims),
         bg = l.init_bias(rng, l.out_dims),
         br = l.init_bias(rng, l.out_dims),
-        bh = l.init_bias(rng, l.out_dims)
+        bh = l.init_bias(rng, l.out_dims),
     )
 end
 
@@ -35,28 +37,39 @@ end
 
 # TODO: use more optimized versions from LuxLib
 # XXX: Why not use the one from Lux?
-function (layer::DGMLSTMLayer)((S, x), ps, st::NamedTuple)
+function dgm_lstm(layer::DGMLSTMLayer, S, x, ps)
     (; Uz, Ug, Ur, Uh, Wz, Wg, Wr, Wh, bz, bg, br, bh) = ps
     Z = layer.activation1.(Uz * x .+ Wz * S .+ bz)
     G = layer.activation1.(Ug * x .+ Wg * S .+ bg)
     R = layer.activation1.(Ur * x .+ Wr * S .+ br)
     H = layer.activation2.(Uh * x .+ Wh * (S .* R) .+ bh)
-    S_new = (1 .- G) .* H .+ Z .* S
-    return S_new, st
+    return (1 .- G) .* H .+ Z .* S
 end
 
-dgm_lstm_block_rearrange(Sᵢ₊₁, (Sᵢ, x)) = Sᵢ₊₁, x
+(layer::DGMLSTMLayer)((S, x), ps, st::NamedTuple) = dgm_lstm(layer, S, x, ps), st
 
-function DGMLSTMBlock(layers...)
-    blocks = AbstractLuxLayer[]
-    for (i, layer) in enumerate(layers)
-        if i == length(layers)
-            push!(blocks, layer)
-        else
-            push!(blocks, SkipConnection(layer, dgm_lstm_block_rearrange))
-        end
-    end
-    return Chain(blocks...)
+dgm_lstm_stack(::Tuple{}, S, x, ps, ::Tuple{}) = S
+function dgm_lstm_stack(layers::Tuple, S, x, ps, names::Tuple)
+    S = dgm_lstm(first(layers), S, x, getproperty(ps, first(names)))
+    return dgm_lstm_stack(Base.tail(layers), S, x, ps, Base.tail(names))
+end
+
+"""
+    DGMTrunk(embed, block)
+
+Applies the embedding layer `S = embed(x)` and then the LSTM-type layers in the named
+tuple `block`. Each layer receives `S` and `x` separately so Enzyme can distinguish
+the differentiated state from the constant input with static activity analysis.
+"""
+@concrete struct DGMTrunk <: AbstractLuxContainerLayer{(:embed, :block)}
+    embed
+    block
+end
+
+function (l::DGMTrunk)(x, ps, st::NamedTuple)
+    S, st_embed = l.embed(x, ps.embed, st.embed)
+    S = dgm_lstm_stack(values(l.block), S, x, ps.block, keys(l.block))
+    return S, (embed = st_embed, block = st.block)
 end
 
 @concrete struct DGM <: AbstractLuxWrapperLayer{:model}
@@ -92,14 +105,21 @@ f(t, x, \\theta) &= \\sigma_{out}(W S^{L+1} + b).
 - `out_activation`: activation fn used for the output of the network.
 - `kwargs`: additional arguments to be splatted into [`PhysicsInformedNN`](@ref).
 """
-function DGM(in_dims::Int, out_dims::Int, modes::Int, layers::Int,
-        activation1, activation2, out_activation)
-    return DGM(Chain(
-        SkipConnection(
-            Dense(in_dims => modes, activation1),
-            DGMLSTMBlock([DGMLSTMLayer(in_dims, modes, activation1, activation2)
-                          for _ in 1:layers]...)),
-        Dense(modes => out_dims, out_activation)))
+function DGM(
+        in_dims::Int, out_dims::Int, modes::Int, layers::Int,
+        activation1, activation2, out_activation
+    )
+    return DGM(
+        Chain(
+            DGMTrunk(
+                Dense(in_dims => modes, activation1),
+                NamedTuple{ntuple(i -> Symbol(:layer_, i), layers)}(
+                    ntuple(_ -> DGMLSTMLayer(in_dims, modes, activation1, activation2), layers)
+                )
+            ),
+            Dense(modes => out_dims, out_activation)
+        )
+    )
 end
 
 """
@@ -131,7 +151,8 @@ Journal of Computational Physics, Volume 375, 2018, Pages 1339-1364, doi: https:
 function DeepGalerkin(
         in_dims::Int, out_dims::Int, modes::Int, L::Int, activation1::Function,
         activation2::Function, out_activation::Function, strategy::AbstractTrainingStrategy;
-        kwargs...)
+        kwargs...
+    )
     return PhysicsInformedNN(
         DGM(in_dims, out_dims, modes, L, activation1, activation2, out_activation),
         strategy; kwargs...

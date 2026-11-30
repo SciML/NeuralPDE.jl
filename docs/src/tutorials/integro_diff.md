@@ -1,82 +1,98 @@
-# Solving Integro-Differential Equations with Physics-Informed Neural Networks (PINNs)
+# Solving Integro-Differential Equations
 
-The integral of function ``u(x)``,
+`Symbolics.Integral` terms can appear in the equations of a `PDESystem`. The integral
 
 ```math
-\int_{0}^{t}u(x)dx
+\int_{0}^{t}u(\tau)d\tau
 ```
 
-where ``x`` is variable of integral and ``t`` is variable of integro-differential equation, is defined as
+over the integrating variable ``\tau``, whose upper limit is the independent variable
+``t``, is written as
 
 ```julia
-using ModelingToolkit
-@parameters t
-@variables i(..)
-Ii = Symbolics.Integral(t in DomainSets.ClosedInterval(0, t))
+using ModelingToolkit, DomainSets
+@parameters t tau
+@variables u(..)
+I = Integral(tau in DomainSets.ClosedInterval(0, t))
+I(u(tau))
 ```
 
-In multidimensional case,
+Limits may depend on the independent variables, integrals may be nested, and several
+integrating variables can be combined with a `ProductDomain`:
 
 ```julia
-Ix = Integral((x, y) in DomainSets.UnitSquare())
+@parameters x y
+Ixy = Integral(
+    (x, y) in DomainSets.ProductDomain(
+        DomainSets.ClosedInterval(0, 1), DomainSets.ClosedInterval(0, x)
+    )
+)
 ```
 
-The UnitSquare domain ranges both x and y from 0 to 1.
-Similarly, a rectangular or cuboidal domain can be defined using `ProductDomain` of ClosedIntervals.
-
-```julia
-Ix = Integral((x, y) in DomainSets.ProductDomain(ClosedInterval(0, 1), ClosedInterval(0, x)))
-```
+`discretize` replaces each integral with a quadrature over the network, evaluated at
+every collocation point. The quadrature rule is the `integral_alg` keyword of
+[`PhysicsInformedNN`](@ref).
 
 ## 1-dimensional example
 
-Let's take an example of an integro-differential equation:
+Consider the integro-differential equation
 
 ```math
-\frac{∂}{∂t} u(t)  + 2u(t) + 5 \int_{0}^{t}u(x)dx = 1 \ \text{for} \ t \geq 0
+\frac{d}{dt} i(t) + 2i(t) + 5 \int_{0}^{t}i(\tau)d\tau = 1 \ \text{for} \ t \geq 0
 ```
 
-and boundary condition
+with the initial condition
 
 ```math
-u(0) = 0
+i(0) = 0
 ```
+
+and the analytical solution ``i(t) = \frac{1}{2} e^{-t} \sin(2t)``.
 
 ```@example integro
-using NeuralPDE, Lux, ModelingToolkit, Optimization, OptimizationOptimJL, DomainSets
-using DomainSets: Interval, infimum, supremum
-using Plots
+using NeuralPDE, Lux, ModelingToolkit, OptimizationOptimJL, LineSearches, Plots
+using DomainSets: ClosedInterval, Interval
+using OptimizationOptimisers: Adam
+using Random: Xoshiro
 
-@parameters t
+@parameters t tau
 @variables i(..)
 Di = Differential(t)
-Ii = Integral(t in DomainSets.ClosedInterval(0, t))
-eq = Di(i(t)) + 2 * i(t) + 5 * Ii(i(t)) ~ 1
+Ii = Integral(tau in ClosedInterval(0.0, t))
+eq = Di(i(t)) + 2 * i(t) + 5 * Ii(i(tau)) ~ 1
 bcs = [i(0.0) ~ 0.0]
 domains = [t ∈ Interval(0.0, 2.0)]
-chain = Lux.Chain(Lux.Dense(1, 15, Lux.σ), Lux.Dense(15, 1))
+chain = Chain(Dense(1, 15, σ), Dense(15, 1))
 
-strategy_ = QuadratureTraining()
-discretization = PhysicsInformedNN(chain,
-    strategy_)
+discretization = PhysicsInformedNN(chain, GridTraining(0.05); rng = Xoshiro(110))
 @named pde_system = PDESystem(eq, bcs, domains, [t], [i(t)])
-prob = NeuralPDE.discretize(pde_system, discretization)
-callback = function (p, l)
-    println("Current loss is: $l")
-    return false
-end
-res = Optimization.solve(prob, BFGS(); maxiters = 100)
+prob = discretize(pde_system, discretization)
 ```
 
-Plotting the final solution and analytical solution
+Equations with `Integral` terms are differentiated with `AutoZygote()` by default
+(see [`default_adtype`](@ref NeuralPDE.default_adtype)), because Enzyme cannot yet
+differentiate the quadrature objective. We train with Adam and then refine with BFGS:
 
 ```@example integro
-ts = [infimum(d.domain):0.01:supremum(d.domain) for d in domains][1]
-phi = discretization.phi
-u_predict = [first(phi([t], res.u)) for t in ts]
+res = solve(prob, Adam(0.01); maxiters = 200)
+prob = remake(prob; u0 = res.original_sol.u)
+sol = solve(prob, BFGS(linesearch = BackTracking()); maxiters = 300)
+```
 
-analytic_sol_func(t) = 1 / 2 * (exp(-t)) * (sin(2 * t))
-u_real = [analytic_sol_func(t) for t in ts]
-plot(ts, u_real, label = "Analytical Solution")
-plot!(ts, u_predict, label = "PINN Solution")
+Plotting the trained network against the analytical solution:
+
+```@example integro
+ts = sol[t]
+i_predict = sol[i(t)]
+
+analytic_sol_func(t) = 1 / 2 * exp(-t) * sin(2 * t)
+i_real = analytic_sol_func.(ts)
+plot(ts, i_real, label = "Analytical Solution")
+plot!(ts, i_predict, label = "PINN Solution")
+```
+
+```@example integro
+using Test # hide
+@test maximum(abs, i_predict .- i_real) < 0.05 # hide
+nothing # hide
 ```

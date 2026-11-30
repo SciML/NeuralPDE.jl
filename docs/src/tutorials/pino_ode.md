@@ -9,10 +9,11 @@ In this section, we will define a parametric ODE and then learn it with a PINO u
 ```@example pino
 using Test
 using OptimizationOptimisers
+using Optimisers: Adam
 using Lux
 using Statistics, Random
 using NeuralOperators
-using NeuralPDE
+using ModelingToolkit, NeuralPDE, SciMLBase
 
 # Define the parametric ODE equation
 equation = (u, p, t) -> p[1] * cos(p[2] * t) + p[3]
@@ -38,12 +39,18 @@ number_of_parameter_samples = 50
 strategy = StochasticTraining(20)
 
 # Define the optimizer
-opt = OptimizationOptimisers.Adam(0.03)
+opt = Adam(0.03)
 
 # Define `PINNODE`
-alg = PINOODE(deeponet, opt, bounds, num_params; strategy = strategy)
+alg = PINOODE(
+    deeponet, opt, bounds, num_params;
+    strategy = strategy, rng = MersenneTwister(1)
+)
 
-# Solve the ODE problem using the PINOODE algorithm
+# Solve the ODE problem using the PINOODE algorithm.
+# `sol` is a `PDETimeSeriesSolution` (the parameters are extra PDE
+# dimensions on top of `t`), not an `ODESolution`. The natural query
+# is `sol(p, t)` with `p` and `t` as arrays — see below.
 sol = solve(prob, alg, verbose = false, maxiters = 4000)
 ```
 
@@ -56,7 +63,7 @@ function get_trainset(bounds, tspan, number_of_parameters, dt)
     p_ = [range(start = b[1], length = number_of_parameters, stop = b[2]) for b in bounds]
     p = vcat([collect(reshape(p_i, 1, size(p_i, 1))) for p_i in p_]...)
     t_ = collect(tspan[1]:dt:tspan[2])
-    t = collect(reshape(t_, 1, size(t_, 1), 1))
+    t = reshape(t_, 1, size(t_, 1))
     (p, t)
 end
 
