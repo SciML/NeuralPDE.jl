@@ -22,8 +22,10 @@ Fokker-Planck equation over the spatial interval from `x_0` to `x_end`.
   applies adaptive Gauss-Kronrod quadrature on uniform spatial panels split further at
   up to nine quantiles of `distrib` and up to nine per positive-weight mixture component.
   The uniform panel width targets about ten standard deviations of a Gaussian with the
-  same interquartile range as `distrib`, with limits of 1,024 uniform panels and 1,032
-  panels in total after clamping and deduplicating knots. The automatic rule divides
+  same interquartile range as the narrowest of `distrib` and its positive-weight mixture
+  components, with limits of 1,024 uniform panels and 1,032 panels in total after
+  clamping and deduplicating knots. A density narrow enough to reach those limits can
+  still move off the knots as it evolves, which the initial-mass check cannot see. The automatic rule divides
   an absolute error budget of `1e-4` equally among the panels. It tightens this budget
   if needed to match the enclosed CDF probability of the initial PDF at relative
   tolerance `1e-4`. If it cannot construct
@@ -171,25 +173,28 @@ function resolve_norm_loss_alg(norm_loss_alg, x_0, x_end, distrib)
             "distribution $(repr(distrib)): $reason; pass `norm_loss_alg` explicitly"
     )
     function quantiles_for(d)
-        quantiles = try
+        qs = try
             map(p -> Distributions.quantile(d, p), probabilities)
         catch err
             err isa InterruptException && rethrow()
             throw(invalid_rule("could not compute quantiles of $(repr(d)) ($(sprint(showerror, err)))"))
         end
-        all(isfinite, quantiles) || throw(invalid_rule("nonfinite quantiles of $(repr(d))"))
-        allunique(quantiles) || throw(
+        all(isfinite, qs) || throw(invalid_rule("nonfinite quantiles of $(repr(d))"))
+        allunique(qs) || throw(
             invalid_rule("could not resolve the quantiles of $(repr(d)) at floating-point precision")
         )
-        return quantiles
+        return qs
     end
 
-    quantiles = quantiles_for(distrib)
-    knots = [x_0, x_end, quantiles...]
+    mixture_quantiles = quantiles_for(distrib)
+    knots = [x_0, x_end, mixture_quantiles...]
+    quantile_sets = [mixture_quantiles]
     if distrib isa Distributions.AbstractMixtureModel
         for (component, weight) in zip(Distributions.components(distrib), Distributions.probs(distrib))
             weight > 0 || continue
-            append!(knots, quantiles_for(component))
+            component_quantiles = quantiles_for(component)
+            append!(knots, component_quantiles)
+            push!(quantile_sets, component_quantiles)
         end
     end
 
@@ -197,7 +202,9 @@ function resolve_norm_loss_alg(norm_loss_alg, x_0, x_end, distrib)
     max_panels = 1032
     uniform_limit = min(1024, max_panels - (length(breakpoints) - 2))
     uniform_limit >= 1 || throw(invalid_rule("quantile knots exceed the $max_panels-panel limit"))
-    interquartile_range = quantiles[7] - quantiles[3]
+    # A mixture's own interquartile range measures the distance between its peaks, not the
+    # width of any one of them, so the narrowest component is what sets the spacing.
+    interquartile_range = minimum(qs -> qs[7] - qs[3], quantile_sets)
     gaussian_iqr = 2 * Distributions.quantile(Distributions.Normal(), 0.75)
     panel_width = 10 * (interquartile_range / gaussian_iqr)
     panel_count = min(ceil(Int, clamp((x_end - x_0) / panel_width, 4, 1024)), uniform_limit)

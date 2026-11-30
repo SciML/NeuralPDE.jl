@@ -51,6 +51,24 @@ end
     @test resolve_norm_loss_alg(explicit_rule, 0.0, 1.0, coincident) === explicit_rule
 end
 
+@testset "default normalization rule follows the narrowest mixture component" begin
+    # A mixture's own quartiles sit between its peaks, so they say nothing about how wide
+    # either peak is. Component order must not change the spacing the rule picks.
+    narrow = Normal(0.13, 0.001)
+    wide = Normal(0.35, 0.02)
+    shift = 0.462
+    for (components, weights) in (
+            ([narrow, wide], [0.7, 0.3]),
+            ([wide, narrow], [0.3, 0.7]),
+        )
+        rule = resolve_norm_loss_alg(nothing, 0.0, 1.0, MixtureModel(components, weights))
+        translated = MixtureModel(
+            [Normal(mean(c) + shift, std(c)) for c in components], weights
+        )
+        check_mass_and_amplitude_gradient(translated, 0.0, 1.0, rule)
+    end
+end
+
 @testset "default normalization rule resolves uneven mixture weights" begin
     mixture = MixtureModel([Normal(-1.0, 1.0e-6), Normal(1.0, 1.0e-6)], [0.99, 0.01])
     alg = resolve_norm_loss_alg(nothing, -2.0, 2.0, mixture)
