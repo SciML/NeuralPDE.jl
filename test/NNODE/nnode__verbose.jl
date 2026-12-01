@@ -1,7 +1,7 @@
 using NeuralPDE, SciMLBase, Lux, Optimisers, StableRNGs, Test
-using Logging: NullLogger, with_logger
+using Logging: Logging, NullLogger, with_logger
 using SciMLLogging: AbstractVerbosityPreset, All, Detailed, ErrorLevel, MessageLevel,
-    Minimal, None, Standard
+    Minimal, None, Standard, WarnLevel
 using WeightInitializers: glorot_uniform
 
 include(joinpath(@__DIR__, "..", "helpers", "verbosity.jl"))
@@ -61,14 +61,41 @@ end
         end
     end
 
+    @testset "ErrorLevel is rejected before any progress" begin
+        c = capture_progress() do
+            try
+                solve(
+                    prob, alg; maxiters = 2,
+                    verbose = NeuralPDE.NeuralPDEVerbosity(; training_progress = ErrorLevel())
+                )
+            catch err
+                err
+            end
+        end
+        @test c.result == ArgumentError(
+            "ErrorLevel() throws on emission. Choose a non-throwing message level for training_progress."
+        )
+        @test progress_hidden(c)
+    end
+
+    @testset "WarnLevel progress" begin
+        c = solve_captured(verbose = NeuralPDE.NeuralPDEVerbosity(; training_progress = WarnLevel()))
+        @test c.result isa ODESolution
+        @test !isempty(progress_counters(c, "NNODE"; level = Logging.Warn))
+    end
+
+    @testset "first and final iteration reported" begin
+        init_params, _ = Lux.setup(StableRNG(1), chain)
+        c = capture_progress() do
+            solve(prob, NNODE(chain, Adam(0.01), init_params); dt = 0.1, maxiters = 3, verbose = true)
+        end
+        counters = progress_counters(c, "NNODE")
+        @test first(counters) == 1
+        @test last(counters) == 3
+    end
+
     @testset "invalid verbosity" begin
         with_logger(NullLogger()) do
-            @test_throws ArgumentError(
-                "ErrorLevel() throws on emission. Choose a non-throwing message level for training_progress."
-            ) solve(
-                prob, alg; maxiters = 2,
-                verbose = NeuralPDE.NeuralPDEVerbosity(; training_progress = ErrorLevel())
-            )
             @test_throws ArgumentError(
                 "Unsupported verbosity preset ForeignPreset. Use None(), Minimal(), Standard(), Detailed(), or All()."
             ) solve(prob, alg; maxiters = 2, verbose = ForeignPreset())

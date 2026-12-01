@@ -20,11 +20,13 @@ function capture_progress(f)
     return (; result, records, printed)
 end
 
-function progress_counters(c, solver, label = "Iter"; backend = get_logging_backend())
+function progress_counters(
+        c, solver, label = "Iter"; backend = get_logging_backend(), level = Logging.Info
+    )
     messages = if backend == "core"
         (c.printed,)
     else
-        all(r -> r.level == Logging.Info, c.records) || return Int[]
+        all(r -> r.level == level, c.records) || return Int[]
         (string(r.message) for r in c.records)
     end
     pattern = Regex(

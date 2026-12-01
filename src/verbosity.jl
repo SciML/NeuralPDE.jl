@@ -43,6 +43,15 @@ the selected preset's level.
   - Any other `AbstractVerbositySpecifier`, such as the `DEVerbosity` that
     `DiffEqBase.solve` passes when `verbose` is omitted, configures other packages' messages
     and is treated as `NeuralPDEVerbosity()`.
+
+Other values are not supported.
+
+## Output
+
+With SciMLLogging's default `logging` backend, progress is sent through Julia's logging
+system: `verbose = true` produces `Info` log records, which the active logger can filter.
+With the `"core"` backend, selected by `SciMLLogging.set_logging_backend("core")` and applied
+after restarting Julia, the messages are printed to stdout.
 """ NeuralPDEVerbosity
 
 function neuralpde_verbosity(verbose::NeuralPDEVerbosity)
