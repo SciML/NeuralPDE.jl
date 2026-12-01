@@ -192,6 +192,10 @@ optimization and Bayesian paths stay distinct while sharing the same residual lo
   `(dataset_pde, dataset_bc)` where each entry is `nothing` or a vector of matrices.
   Matrix `i` has the observed values of the `i`-th dependent variable in column 1 and
   the corresponding independent-variable coordinates in the remaining columns.
+  Array arguments take one column per component, in the packed scalar order
+  `[arg₁; vec(arg₂); …]`: `u(t, x)` with `x[1:2]` has columns `[u, t, x[1], x[2]]`.
+  In a multi-variable dataset, a dependent variable without observations is a
+  `0 × (n_ivs + 1)` matrix, where `n_ivs` counts the scalar independent variables.
   Required when `param_estim = true`.
 
 Other keyword arguments match [`PhysicsInformedNN`](@ref).
@@ -224,13 +228,14 @@ end
 PDEBase.get_time(::BayesianPINN) = nothing
 
 """
-    symbolic_discretize(pdesys::PDESystem, discretization::BayesianPINN)
+    symbolic_discretize(pdesys::PDESystem, discretization::BayesianPINN; kwargs...)
 
-Forward to the underlying [`PhysicsInformedNN`](@ref). Bayesian sampling is performed
-by [`ahmc_bayesian_pinn_pde`](@ref) on the same residual `System`.
+Forward to the underlying [`PhysicsInformedNN`](@ref), including keyword arguments such
+as `checks`. Bayesian sampling is performed by [`ahmc_bayesian_pinn_pde`](@ref) on the
+same residual `System`.
 """
-function SciMLBase.symbolic_discretize(pdesys::PDESystem, disc::BayesianPINN)
-    return symbolic_discretize(pdesys, disc.pinn)
+function SciMLBase.symbolic_discretize(pdesys::PDESystem, disc::BayesianPINN; kwargs...)
+    return symbolic_discretize(pdesys, disc.pinn; kwargs...)
 end
 
 function SciMLBase.discretize(pdesys::PDESystem, disc::BayesianPINN; kwargs...)

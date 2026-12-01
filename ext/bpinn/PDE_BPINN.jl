@@ -28,8 +28,10 @@ function LogDensityProblems.logdensity(ltd::PDELogTargetDensity, θ)
     # rejected with `-Inf` even where the PDE residual cannot be evaluated
     # (for example a positive-only coefficient at a negative proposal).
     # Errors at in-support points still propagate from the residual terms.
+    # A `NaN` prior is rejected too: at the support boundary a ForwardDiff dual
+    # such as `Dual(0, 1)` compares as positive, and the logpdf evaluates to `NaN`.
     lp = priorlogpdf(ltd, θ)
-    _is_neg_inf(lp) && return oftype(lp, -Inf)
+    (_is_neg_inf(lp) || isnan(lp)) && return oftype(lp, -Inf)
     ll = lp + physics_loglikelihood(ltd, θ) + L2LossData(ltd, θ)
     ltd.data_phys === nothing || (ll += ltd.data_phys(θ))
     ltd.L2_loss2 === nothing || (ll += ltd.L2_loss2(θ, ltd.phynewstd))
@@ -40,10 +42,14 @@ end
 # and `isinf` act on the primal value.
 _is_neg_inf(x) = isinf(x) && x < zero(x)
 
+# A Gaussian noise or prior standard deviation must be finite and strictly positive.
+_is_valid_std(σ) = isfinite(σ) && σ > zero(σ)
+
 LogDensityProblems.dimension(ltd::PDELogTargetDensity) = ltd.dim
 
-function LogDensityProblems.capabilities(::PDELogTargetDensity)
-    return LogDensityProblems.LogDensityOrder{1}()
+# Only `logdensity` is implemented; the sampler differentiates it with ForwardDiff.
+function LogDensityProblems.capabilities(::Type{<:PDELogTargetDensity})
+    return LogDensityProblems.LogDensityOrder{0}()
 end
 
 """
@@ -51,9 +57,14 @@ Gaussian likelihood of pointwise residuals `r ~ N(0, σ²)` for one residual bat
 """
 function residual_logpdf(r, σ::Real)
     rvec = vec(r)
+    if isempty(rvec)
+        # No terms to sum, and an empty batch need not have a numeric element type.
+        S = float(typeof(σ))
+        return _is_valid_std(σ) ? zero(S) : S(-Inf)
+    end
     T = eltype(rvec)
     n = length(rvec)
-    (any(!isfinite, rvec) || !(isfinite(σ) && σ > zero(σ))) && return T(-Inf)
+    (any(!isfinite, rvec) || !_is_valid_std(σ)) && return T(-Inf)
     return logpdf(
         MvNormal(rvec, Diagonal(abs2.(T(σ) .* ones(T, n)))),
         zeros(T, n)
@@ -63,7 +74,7 @@ end
 function residual_logpdf(r::Real, σ::Real)
     r = float(r)
     T = typeof(r)
-    (isfinite(r) && isfinite(σ) && σ > zero(σ)) || return T(-Inf)
+    (isfinite(r) && _is_valid_std(σ)) || return T(-Inf)
     return logpdf(Distributions.Normal(zero(r), T(σ)), r)
 end
 
@@ -95,12 +106,16 @@ end
     nnθ = θ[1:(end - ltd.extraparams)]
     offsets = _net_offsets(ltd.net_lengths)
     for (i, Φ) in enumerate(ltd.network_fns)
+        σ = ltd.l2std[i]
+        _is_valid_std(σ) || return T(-Inf)
+        # A dependent variable without observations contributes no term.
+        size(dataset[i], 1) == 0 && continue
         X = transpose(dataset[i][:, 2:end])
         y = dataset[i][:, 1]
         θi = nnθ[(offsets[i] + 1):offsets[i + 1]]
         pred = vec(Φ(collect(X), θi))
         sumt += logpdf(
-            MvNormal(pred, Diagonal(abs2.(T(ltd.l2std[i]) .* ones(T, length(y))))),
+            MvNormal(pred, Diagonal(abs2.(T(σ) .* ones(T, length(y))))),
             T.(y)
         )
     end
@@ -206,11 +221,14 @@ function _eq_term_map(ex, depvar_set, iv_index)
     freeivs = Any[]
     function _walk(term)
         t = unwrap(term)
-        if !iscall(t)
+        # Independent variables are matched before recursing: an array component
+        # such as `x[1]` is itself a `getindex` call.
+        if haskey(iv_index, t)
             # `x in ::Vector{Any}` on a symbolic x is a symbolic `in` node, not Bool.
-            haskey(iv_index, t) && !any(isequal(t), freeivs) && push!(freeivs, t)
+            any(isequal(t), freeivs) || push!(freeivs, t)
             return nothing
         end
+        iscall(t) || return nothing
         op = operation(t)
         if op isa Differential
             push!(diffs, t)
@@ -310,6 +328,11 @@ function build_data_quadrature(
     param_syms = [unwrap(p) for p in ps]
     ics = initial_conditions(md.pdesys)
 
+    # Keys written with array calls such as `u(x)` match the expanded equations.
+    Dict_differentials = Dict(
+        expand_array_calls(term, md.pdesys) => placeholder
+            for (term, placeholder) in Dict_differentials
+    )
     eqs_masked = [SymbolicUtils.substitute(eq, Dict_differentials) for eq in eqs]
     canonical_calls = Dict(
         depvar_syms[i] => setup.depvar_calls[i] for i in eachindex(depvar_syms)
@@ -320,8 +343,7 @@ function build_data_quadrature(
             "data quadrature requires one dataset per dependent variable"
         )
     )
-    all(data -> size(data, 2) == length(iv_index) + 1, dataset) ||
-        throw(ArgumentError("dataset columns must be observed values followed by all coordinates"))
+    _check_dataset_shapes(dataset, length(iv_index), "dataset_pde")
     all(data -> isequal(data[:, 2:end], dataset[1][:, 2:end]), dataset) ||
         throw(ArgumentError("data quadrature requires matching coordinates across datasets"))
     n_rows = size(dataset[1], 1)
@@ -375,7 +397,9 @@ function build_data_quadrature(
             )
         )
         T = eltype(θ)
+        all(_is_valid_std, phynewstd) || return T(-Inf)
         ll = zero(T)
+        n_rows == 0 && return ll
         nnθ = view(θ, 1:(length(θ) - ninv))
         pvals = if ninv > 0
             ntuple(j -> θ[end - ninv + j], ninv)
@@ -416,6 +440,17 @@ function build_data_quadrature(
     return L2_loss2
 end
 
+function _check_dataset_shapes(dataset, n_ivs, name)
+    all(data -> data isa AbstractMatrix && size(data, 2) == n_ivs + 1, dataset) || throw(
+        ArgumentError(
+            "`$name` entries must be matrices whose columns are observed values followed " *
+                "by all coordinates ($(n_ivs + 1) columns; a dependent variable without " *
+                "observations is a `0 × $(n_ivs + 1)` matrix)"
+        )
+    )
+    return nothing
+end
+
 function _validate_observational_dataset(dataset, n_depvars, n_ivs, name)
     dataset === nothing && return nothing
     length(dataset) == n_depvars || throw(
@@ -424,11 +459,7 @@ function _validate_observational_dataset(dataset, n_depvars, n_ivs, name)
                 "($n_depvars), got $(length(dataset))"
         )
     )
-    all(data -> size(data, 2) == n_ivs + 1, dataset) || throw(
-        ArgumentError(
-            "`$name` columns must be observed values followed by all coordinates"
-        )
-    )
+    _check_dataset_shapes(dataset, n_ivs, name)
     return dataset
 end
 
@@ -465,7 +496,8 @@ terms by coordinate AD. Datasets follow the per-variable mapping of
 variable `i`, and each residual is evaluated on the coordinates of the
 variables it contains. Each residual batch is a
 `Normal(0, phystd[eq])` (PDE equations) or `Normal(0, bcstd[eq])` (boundary
-conditions) likelihood contribution.
+conditions) likelihood contribution. A residual whose dependent variables have no
+observations (`0 × (n_ivs + 1)` matrices) contributes nothing.
 """
 function build_physics_at_points(
         pde_system, dataset_pde, dataset_bc, network_fns, net_lengths, md,
@@ -496,9 +528,9 @@ function build_physics_at_points(
 
     preps = []
     n_depvars = length(setup.depvar_syms)
-    for (eqs, dataset, stds) in (
-            (get_eqs(pde_system), dataset_pde, phystd),
-            (get_bcs(pde_system), dataset_bc, bcstd),
+    for (eqs, dataset, stds, name) in (
+            (get_eqs(pde_system), dataset_pde, phystd, "dataset_pde"),
+            (get_bcs(pde_system), dataset_bc, bcstd, "dataset_bc"),
         )
         dataset === nothing && continue
         # Per-variable matrices are the public mapping; a single shared
@@ -510,8 +542,7 @@ function build_physics_at_points(
                     "dependent variable, one shared dataset, or one dataset per equation"
             )
         )
-        all(data -> size(data, 2) == length(iv_index) + 1, dataset) ||
-            throw(ArgumentError("dataset columns must be observed values followed by all coordinates"))
+        _check_dataset_shapes(dataset, length(iv_index), name)
         for (i, eq) in enumerate(eqs)
             data = if length(dataset) == n_depvars
                 _residual_coord_dataset(eq, dataset, setup)
@@ -534,6 +565,11 @@ function build_physics_at_points(
             ntuple(j -> T(_param_value(ics, ps[j])), length(ps))
         end
         for p in preps
+            # A residual of unobserved variables only has no points to evaluate.
+            if size(p.coords, 2) == 0
+                _is_valid_std(p.σ) || return T(-Inf)
+                continue
+            end
             termvals = map(p.specs) do spec
                 _eval_point_term(spec, network_fns, nnθ, offsets)
             end
@@ -602,6 +638,15 @@ function _merge_dataset(dataset_pde, dataset_bc)
         )
         return [vcat(dataset_pde[i], dataset_bc[i]) for i in eachindex(dataset_pde)]
     end
+end
+
+function _check_noise_scales(stds, name)
+    all(_is_valid_std, stds) || throw(
+        ArgumentError(
+            "`$name` must contain finite, strictly positive standard deviations, got $stds"
+        )
+    )
+    return nothing
 end
 
 function _saveat_grid(md, saveats)
@@ -701,7 +746,8 @@ end
         Kernel = HMC(0.1, 30), Adaptorkwargs = (Adaptor = StanHMCAdaptor,
             Metric = DiagEuclideanMetric, targetacceptancerate = 0.8),
         Integratorkwargs = (Integrator = Leapfrog,), saveats = [1 / 10.0],
-        numensemble = floor(Int, draw_samples / 3), progress = false, verbose = false)
+        numensemble = max(1, floor(Int, draw_samples / 3)), progress = false,
+        verbose = false)
 
 Bayesian inference for a ModelingToolkit `PDESystem` using the NeuralPDE 7
 `PhysicsInformedNN` / `BayesianPINN` pipeline.
@@ -724,7 +770,11 @@ datasets hold one matrix per dependent variable (matrix `i` is the observations
 of variable `i`), for both the PDE and boundary entries, independently of how
 many equations or boundary conditions the system has; each residual is
 evaluated on the coordinates of the variables it contains, and other counts
-raise an `ArgumentError`. Data quadrature additionally requires matching
+raise an `ArgumentError`. In a multi-variable dataset, a dependent variable
+without observations is a `0 × (n_ivs + 1)` matrix. Coordinate columns follow
+the packed scalar order of the independent variables: array arguments take one
+column per component, `[arg₁; vec(arg₂); …]`, so `u(t, x)` with `x[1:2]` has
+columns `[u, t, x[1], x[2]]`. Data quadrature additionally requires matching
 coordinates across the per-variable matrices and one `phynewstd` per PDE
 equation. Derivatives in both data terms use ForwardDiff coordinate AD
 through the trial network, independently of the configured derivative method
@@ -738,8 +788,8 @@ differentiable by ForwardDiff.
 
 ## Keyword Arguments
 
-* `draw_samples`: Number of MCMC iterations passed to AdvancedHMC. The sampler uses
-  AdvancedHMC's default adaptation schedule and retains adaptation draws in
+* `draw_samples`: Number of MCMC iterations passed to AdvancedHMC, at least 1. The
+  sampler uses AdvancedHMC's default adaptation schedule and retains adaptation draws in
   `original.samples`.
 * `bcstd`: noise std of each boundary-condition residual batch.
 * `phystd`: noise std of each PDE residual batch.
@@ -751,7 +801,8 @@ differentiable by ForwardDiff.
   each canonical undifferentiated dependent-variable call (at the full
   independent-variable arguments) to the observations while evaluating
   derivatives and any other distinct dependent-variable call (such as
-  `u(0, t)`) from the trial network at its own coordinates.
+  `u(0, t)`) from the trial network at its own coordinates. Keys may use the
+  declared array-argument calls, such as `Differential(x[1])(u(x))`.
 * `priorsNNw`: `(mean, std)` of the isotropic Normal prior on network weights.
 * `param`: prior distributions of estimated PDE parameters (`param_estim = true`).
   Each coefficient starts at its discretized initial value if both the value and its
@@ -760,7 +811,8 @@ differentiable by ForwardDiff.
 * `nchains`: number of MCMC chains.
 * `Kernel`, `Adaptorkwargs`, `Integratorkwargs`: AdvancedHMC sampling controls.
 * `saveats`: grid spacing per independent variable for the ensemble solution.
-* `numensemble`: trailing samples used for the ensemble / parameter estimates.
+* `numensemble`: trailing samples used for the ensemble / parameter estimates,
+  between 1 and `draw_samples` (default a third of `draw_samples`, at least 1).
 * `pretrain_iters`: Adam steps on the `OptimizationProblem` objective before each
   HMC chain (default `500` for forward problems, `0` when `param_estim = true`).
   Set to `0` to sample directly from the network initialization. The objective
@@ -769,6 +821,11 @@ differentiable by ForwardDiff.
   values. With explicit pretraining, estimated PDE parameters are reset to the same
   starting values selected by the `param` initialization rule before sampling.
 * `progress`, `verbose`: AdvancedHMC verbosity.
+
+The noise standard deviations in use (`phystd`, `bcstd`, `l2std` with a dataset,
+`phynewstd` with `Dict_differentials`) and the std in `priorsNNw` must be finite and
+strictly positive, and the `priorsNNw` mean finite; otherwise an `ArgumentError` is
+thrown.
 
 Returns a [`BPINNsolution`](@ref) (or a vector of them when `nchains > 1`).
 """
@@ -781,7 +838,7 @@ function NeuralPDE.ahmc_bayesian_pinn_pde(
             Metric = DiagEuclideanMetric, targetacceptancerate = 0.8,
         ),
         Integratorkwargs = (Integrator = Leapfrog,), saveats = [1 / 10.0],
-        numensemble = floor(Int, draw_samples / 3), Dict_differentials = nothing,
+        numensemble = max(1, floor(Int, draw_samples / 3)), Dict_differentials = nothing,
         pretrain_iters::Int = discretization.param_estim ? 0 : 500,
         progress = false, verbose = false
     )
@@ -791,18 +848,37 @@ function NeuralPDE.ahmc_bayesian_pinn_pde(
     else
         (nothing, nothing)
     end
-    dataset = _merge_dataset(dataset_pde, dataset_bc)
+
+    draw_samples ≥ 1 ||
+        throw(ArgumentError("`draw_samples` must be at least 1, got $draw_samples"))
+    1 ≤ numensemble ≤ draw_samples || throw(
+        ArgumentError(
+            "`numensemble` must be between 1 and `draw_samples` = $draw_samples, " *
+                "got $numensemble"
+        )
+    )
+    (isfinite(priorsNNw[1]) && _is_valid_std(priorsNNw[2])) || throw(
+        ArgumentError(
+            "`priorsNNw` must be a `(mean, std)` pair with a finite mean and a finite, " *
+                "strictly positive std, got $priorsNNw"
+        )
+    )
+    _check_noise_scales(phystd, "phystd")
+    _check_noise_scales(bcstd, "bcstd")
+    if dataset_pde !== nothing || dataset_bc !== nothing
+        _check_noise_scales(l2std, "l2std")
+    end
+    Dict_differentials === nothing || _check_noise_scales(phynewstd, "phynewstd")
 
     prob = SciMLBase.discretize(pde_system, pinn; adtype = AutoForwardDiff())
     md = pinn_metadata(prob)
-    _validate_observational_dataset(
-        dataset_pde, length(get_dvs(pde_system)), length(get_ivs(pde_system)),
-        "dataset_pde"
-    )
-    _validate_observational_dataset(
-        dataset_bc, length(get_dvs(pde_system)), length(get_ivs(pde_system)),
-        "dataset_bc"
-    )
+    # `md.pdesys` is the system that was discretized, with array arguments expanded to
+    # their components; datasets are laid out against it.
+    n_depvars = length(get_dvs(md.pdesys))
+    n_ivs = length(get_ivs(md.pdesys))
+    _validate_observational_dataset(dataset_pde, n_depvars, n_ivs, "dataset_pde")
+    _validate_observational_dataset(dataset_bc, n_depvars, n_ivs, "dataset_bc")
+    dataset = _merge_dataset(dataset_pde, dataset_bc)
 
     if pinn.param_estim && isempty(param)
         throw(
@@ -885,7 +961,7 @@ function NeuralPDE.ahmc_bayesian_pinn_pde(
             "`Dict_differentials` requires a PDE observational dataset on `BayesianPINN`"
         )
         build_data_quadrature(
-            pde_system, Dict_differentials, dataset_pde, network_fns, net_lengths, md
+            md.pdesys, Dict_differentials, dataset_pde, network_fns, net_lengths, md
         )
     end
 
@@ -893,7 +969,7 @@ function NeuralPDE.ahmc_bayesian_pinn_pde(
         nothing
     else
         build_physics_at_points(
-            pde_system, dataset_pde, dataset_bc, network_fns, net_lengths, md,
+            md.pdesys, dataset_pde, dataset_bc, network_fns, net_lengths, md,
             phystd_f, bcstd_f
         )
     end

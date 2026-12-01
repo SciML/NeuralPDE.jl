@@ -45,7 +45,8 @@ run_qa(
         all_explicit_imports_are_public = (;
             ignore = (
                 :AbstractTrainingStrategy, :BPINNstats, :check_no_integrator_callback,
-                :safe_expand, :safe_get_device, :tovar, :unique_networks,
+                :expand_array_calls, :safe_expand, :safe_get_device, :tovar,
+                :unique_networks,
             ),
         ),
     ),

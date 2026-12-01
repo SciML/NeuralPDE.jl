@@ -40,7 +40,17 @@ end
         @test 0 < minimum(coefficients) <= maximum(coefficients) < 1
         @test all(isfinite, logpdf.(prior, coefficients))
         if iszero(pretrain_iters)
-            @test_throws "Bayesian PDE initial log density is" fit([0.0])
+            @test_throws "`phystd`" fit([0.0])
+            # An infinite observation passes the argument checks and is caught by the
+            # check on the starting density.
+            infinite = BayesianPINN(
+                Lux.Chain(Lux.Dense(2, 1; use_bias = false)), GridTraining(0.5);
+                param_estim = true, dataset = ([[Inf 0.5 0.2]], nothing), rng = Xoshiro(103)
+            )
+            @test_throws "Bayesian PDE initial log density is" ahmc_bayesian_pinn_pde(
+                sys, infinite; param = [prior], pretrain_iters, draw_samples = 12,
+                saveats = [0.5, 0.5], phystd = [0.3], bcstd = [0.3], l2std = [0.3]
+            )
         end
     end
 end
@@ -75,4 +85,11 @@ end
     BPINN_RATE_CALLS[] = 0
     @test density([0.5, -1.0]) == -Inf
     @test BPINN_RATE_CALLS[] == 0
+    # At the boundary `k = 0` a ForwardDiff dual turns the LogNormal logpdf into `NaN`.
+    for k in (-1.0, 0.0)
+        BPINN_RATE_CALLS[] = 0
+        @test ForwardDiff.gradient(density, [0.5, k]) == zeros(2)
+        @test BPINN_RATE_CALLS[] == 0
+    end
+    @test LogDensityProblems.capabilities(target) == LogDensityProblems.LogDensityOrder{0}()
 end

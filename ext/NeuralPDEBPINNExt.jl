@@ -5,7 +5,7 @@ using NeuralPDE: NeuralPDE, AbstractTrainingStrategy, GridTraining, StochasticTr
     QuadratureTraining, WeightedIntervalTraining, BNNODE, BPINNstats,
     BPINNsolution, BayesianPINN, vector_to_parameters,
     safe_get_device, safe_expand, unique_networks, pinn_metadata,
-    check_no_integrator_callback
+    check_no_integrator_callback, expand_array_calls
 
 using AdvancedHMC: AdvancedHMC, DiagEuclideanMetric, EndPointTS,
     FixedIntegrationTime, FixedNSteps, GeneralisedNoUTurn, HMC, HMCDA,
