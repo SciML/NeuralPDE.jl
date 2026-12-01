@@ -29,15 +29,16 @@ function LogDensityProblems.logdensity(ltd::PDELogTargetDensity, θ)
     # (for example a positive-only coefficient at a negative proposal).
     # Errors at in-support points still propagate from the residual terms.
     lp = priorlogpdf(ltd, θ)
-    _primal_value(lp) == -Inf && return oftype(lp, -Inf)
+    _is_neg_inf(lp) && return oftype(lp, -Inf)
     ll = lp + physics_loglikelihood(ltd, θ) + L2LossData(ltd, θ)
     ltd.data_phys === nothing || (ll += ltd.data_phys(θ))
     ltd.L2_loss2 === nothing || (ll += ltd.L2_loss2(θ, ltd.phynewstd))
     return ll
 end
 
-_primal_value(x::ForwardDiff.Dual) = _primal_value(ForwardDiff.value(x))
-_primal_value(x) = x
+# Works for plain numbers and (nested) ForwardDiff duals alike: comparisons
+# and `isinf` act on the primal value.
+_is_neg_inf(x) = isinf(x) && x < zero(x)
 
 LogDensityProblems.dimension(ltd::PDELogTargetDensity) = ltd.dim
 
