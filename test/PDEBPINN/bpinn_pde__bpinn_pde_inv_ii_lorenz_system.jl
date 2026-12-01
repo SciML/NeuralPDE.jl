@@ -51,7 +51,12 @@ using Test
         dataset = [dataset, nothing]
     )
 
-    σ_prior = Normal(12.0, 2)
+    # The synthetic data are generated at σ = 10 with 5% multiplicative
+    # noise. The recovery window below is ±30% of the truth — six times the
+    # relative noise scale, wide for a 50-draw run, but it excludes this
+    # prior mean (which is also the sampler start), so passing requires the
+    # posterior to move toward the data-generating value.
+    σ_prior = Normal(14.0, 2)
     @named pde_system = PDESystem(
         eqs, bcs, domains,
         [t], [x(t), y(t), z(t)], [σ_]; initial_conditions = Dict(σ_ => mean(σ_prior))
@@ -71,6 +76,8 @@ using Test
 
     idealp = 10.0
     p_ = sol1.estimated_de_params[1]
+    # Negative control: the starting coefficient itself fails the window.
+    @test abs(mean(σ_prior) - idealp) > 0.3 * idealp
     @test sum(abs, pmean(p_) - 10.0) < 0.3 * idealp[1]
     # @test sum(abs, pmean(p_[2]) - (8 / 3)) < 0.3 * idealp[2]
 end

@@ -51,4 +51,16 @@ using Test
     u_predict = pmean(sol.ensemblesol[1])
     u_real = [analytic_sol_func(xs[:, i][1], xs[:, i][2]) for i in 1:length(xs[1, :])]
     @test u_predict ≈ u_real rtol = 0.5
+
+    # A save spacing wider than both domains leaves one grid point per axis;
+    # the coordinate batch must still be a 2×1 matrix, not a plain vector.
+    sol_coarse = ahmc_bayesian_pinn_pde(
+        pde_system, discretization; draw_samples = 12, pretrain_iters = 0,
+        numensemble = 4, bcstd = [0.003, 0.003, 0.003, 0.003], phystd = [0.003],
+        priorsNNw = (0.0, 10.0), saveats = [2.0, 2.0]
+    )
+    @test sol_coarse.timepoints[1] isa AbstractMatrix
+    @test size(sol_coarse.timepoints[1]) == (2, 1)
+    @test sol_coarse.timepoints[1] == reshape([0.0, 0.0], 2, 1)
+    @test length(pmean(sol_coarse.ensemblesol[1])) == 1
 end
