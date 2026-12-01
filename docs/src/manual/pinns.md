@@ -191,8 +191,7 @@ argument, e.g. `Dx(u(u(0.0, y), 2x))`). Differentiating a general call with resp
 variable that appears only as a fixed literal (for example `Dx(u(0.0, 2y))`) gives zero; an
 equation in which every dependent-variable term is such a zero derivative does not depend
 on the networks and throws an `ArgumentError`. Use a plain call such as `Dx(u(0.0, y))` for
-a boundary derivative at a pinned coordinate. Plain independent-variable and literal
-arguments keep the affine shortcut and do not go through `nn_vcat`; the plain boundary
+a boundary derivative at a pinned coordinate. The plain boundary
 convention `Dx(u(1.0))` still shifts the pinned literal. Inside an `Integral` integrand
 every literal follows the boundary convention, in general calls as well:
 `Integral(τ in Interval(0, 1))(Dx(u(0.0, 2τ)))` integrates ``∂u/∂x`` at ``x = 0``.

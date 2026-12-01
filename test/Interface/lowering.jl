@@ -362,7 +362,7 @@ end
     Xn = getp(nprob, nmd.blocks[1].xs)(nprob)
     @test getu(nprob, nmd.blocks[1].residual)(nprob) ≈ zeros(size(Xn)) atol = 1.0e-12
 
-    # Plain arguments keep the affine `P * X + c` shortcut (no nn_vcat).
+    # A single plain argument lowers to one row, with no nn_vcat stacking.
     @named plain = PDESystem(
         [Dx(u(x)) ~ 1.0], [u(0.0) ~ 0.0], domains, [x], [u(x)]
     )
