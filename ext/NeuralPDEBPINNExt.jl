@@ -7,9 +7,11 @@ using NeuralPDE: NeuralPDE, AbstractTrainingStrategy, GridTraining, StochasticTr
     safe_get_device, safe_expand, unique_networks, pinn_metadata,
     check_no_integrator_callback
 
-using AdvancedHMC: AdvancedHMC, DiagEuclideanMetric, HMC, HMCDA, Hamiltonian,
-    JitteredLeapfrog, Leapfrog, MassMatrixAdaptor, NUTS, StanHMCAdaptor,
-    StepSizeAdaptor, TemperedLeapfrog, find_good_stepsize
+using AdvancedHMC: AdvancedHMC, DiagEuclideanMetric, EndPointTS,
+    FixedIntegrationTime, FixedNSteps, GeneralisedNoUTurn, HMC, HMCDA,
+    HMCKernel, HMCSampler, Hamiltonian, JitteredLeapfrog, Leapfrog,
+    MassMatrixAdaptor, MultinomialTS, NUTS, StanHMCAdaptor, StepSizeAdaptor,
+    TemperedLeapfrog, Trajectory, find_good_stepsize
 using ADTypes: AutoForwardDiff
 using ComponentArrays: ComponentArrays, ComponentArray, getdata
 using ConcreteStructs: @concrete
@@ -29,9 +31,11 @@ using Integrals: IntegralProblem, QuadGKJL
 using SciMLBase: SciMLBase, isinplace, solve, remake
 using SymbolicIndexingInterface: observed, parameter_values, state_values,
     symbolic_container
-using SymbolicUtils: SymbolicUtils
-using Symbolics: Symbolics, unwrap, iscall, operation, arguments
-using ModelingToolkitBase: get_ivs, get_domain, getdefault, initial_conditions
+using SymbolicUtils: SymbolicUtils, unwrap, iscall, operation, arguments
+using Symbolics: Symbolics, Differential
+using ModelingToolkitBase: get_bcs, get_dvs, get_eqs, get_ivs, get_domain,
+    getdefault, initial_conditions
+using Optimisers: Adam
 using OptimizationOptimisers: OptimizationOptimisers
 using ModelingToolkit: ModelingToolkit
 

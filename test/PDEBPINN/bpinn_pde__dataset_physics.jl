@@ -131,3 +131,76 @@ end
         end
     end
 end
+
+# The documented mapping is one matrix per dependent variable, even when the
+# boundary-condition count differs from the variable count.
+@testset "Per-variable datasets with mismatched BC count" begin
+    @parameters x
+    @variables u(..) v(..)
+    Dx = Differential(x)
+    eqs = [Dx(u(x)) ~ v(x), Dx(v(x)) ~ -u(x)]
+    bcs = [u(0.0) ~ 1.0, v(0.0) ~ 0.0, Dx(u(1.0)) ~ 0.5]
+    @named sys2 = PDESystem(eqs, bcs, [x ∈ Interval(0.0, 1.0)], [x], [u(x), v(x)])
+    disc2 = PhysicsInformedNN(
+        [Lux.Chain(Lux.Dense(1, 1)), Lux.Chain(Lux.Dense(1, 1))],
+        GridTraining(0.25); rng = Xoshiro(1)
+    )
+    md2 = NeuralPDE.pinn_metadata(SciMLBase.discretize(sys2, disc2))
+    # Trial fields u = a*x^2 and v = b*x.
+    fns2 = [
+        (X, θ) -> reshape(θ[1] .* vec(X[1, :]) .^ 2, 1, :),
+        (X, θ) -> reshape(θ[1] .* vec(X[1, :]), 1, :),
+    ]
+    xs = [0.25, 0.75]
+    du = hcat(zeros(2), xs)
+    dv = hcat(ones(2), xs)
+    ll = ext.build_physics_at_points(
+        sys2, [du, dv], [du, dv], fns2, [1, 1], md2, [0.3, 0.4], [0.5, 0.6, 0.7]
+    )
+    function phys_reference(θ)
+        a, b = θ
+        return sum(logpdf(Normal(0, 0.3), 2a * x - b * x) for x in xs) +
+            sum(logpdf(Normal(0, 0.4), b + a * x^2) for x in xs) +
+            2 * logpdf(Normal(0, 0.5), -1.0) + 2 * logpdf(Normal(0, 0.6), 0.0) +
+            2 * logpdf(Normal(0, 0.7), 2a - 0.5)
+    end
+    θ = [0.7, 1.2]
+    @test ll(θ) ≈ phys_reference(θ) rtol = 1.0e-10
+    @test ForwardDiff.gradient(ll, θ) ≈ ForwardDiff.gradient(phys_reference, θ) rtol = 1.0e-8
+
+    # Value observations stay per-variable: changing only the second matrix
+    # changes only the second variable's L2 term.
+    prob2 = SciMLBase.discretize(sys2, disc2)
+    function l2_value(dataset)
+        target = ext.PDELogTargetDensity(
+            2, prob2, [], Float64[], [MvNormal(zeros(2), I)], 0,
+            dataset, [0.3, 0.4], fns2, [1, 1], Float64[], nothing, nothing
+        )
+        return ext.L2LossData(target, θ)
+    end
+    function l2_reference(du_vals, dv_vals)
+        a, b = θ
+        return sum(logpdf(Normal(a * x^2, 0.3), y) for (y, x) in zip(du_vals, xs)) +
+            sum(logpdf(Normal(b * x, 0.4), y) for (y, x) in zip(dv_vals, xs))
+    end
+    dv_changed = hcat([2.0, -1.0], xs)
+    @test l2_value([du, dv]) ≈ l2_reference(du[:, 1], dv[:, 1]) rtol = 1.0e-10
+    @test l2_value([du, dv_changed]) - l2_value([du, dv]) ≈
+        l2_reference(du[:, 1], dv_changed[:, 1]) - l2_reference(du[:, 1], dv[:, 1]) rtol = 1.0e-10
+
+    # The public sampler accepts the same per-variable datasets.
+    bayes_disc = BayesianPINN(
+        [
+            Lux.Chain(Lux.Dense(1, 2, tanh), Lux.Dense(2, 1)),
+            Lux.Chain(Lux.Dense(1, 2, tanh), Lux.Dense(2, 1)),
+        ],
+        GridTraining(0.5); dataset = ([du, dv], [du, dv]), rng = Xoshiro(1)
+    )
+    Random.seed!(1)
+    sol = ahmc_bayesian_pinn_pde(
+        sys2, bayes_disc; pretrain_iters = 0, draw_samples = 12,
+        numensemble = 4, saveats = [0.5], phystd = [0.3, 0.4],
+        bcstd = [0.5, 0.6, 0.7], l2std = [0.3, 0.4]
+    )
+    @test length(sol.original.samples) == 12
+end

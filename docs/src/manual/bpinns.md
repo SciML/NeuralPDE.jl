@@ -5,10 +5,7 @@ perform parameter estimation on them.
 
 !!! note "Loading the Bayesian PINN extension"
 
-    The Bayesian PINN solvers (`BNNODE`, `ahmc_bayesian_pinn_ode`,
-    `BayesianPINN`, `ahmc_bayesian_pinn_pde`) live in a package extension. To use
-    them you must load `AdvancedHMC`, `MCMCChains` and `LogDensityProblems`
-    alongside `NeuralPDE`:
+    The `BNNODE` constructor and the `ahmc_bayesian_pinn_ode` and `ahmc_bayesian_pinn_pde` samplers require the Bayesian extension. You can construct and discretize a `BayesianPINN` before loading that extension. To enable sampling, load `AdvancedHMC`, `MCMCChains`, and `LogDensityProblems` alongside `NeuralPDE`:
 
     ```julia
     using ModelingToolkit, NeuralPDE, SciMLBase, AdvancedHMC, MCMCChains, LogDensityProblems

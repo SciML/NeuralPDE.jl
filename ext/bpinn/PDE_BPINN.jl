@@ -24,11 +24,20 @@ plumbing shared with `ahmc_bayesian_pinn_ode`.
 end
 
 function LogDensityProblems.logdensity(ltd::PDELogTargetDensity, θ)
-    ll = physics_loglikelihood(ltd, θ) + priorlogpdf(ltd, θ) + L2LossData(ltd, θ)
+    # The prior is evaluated first so HMC proposals outside its support are
+    # rejected with `-Inf` even where the PDE residual cannot be evaluated
+    # (for example a positive-only coefficient at a negative proposal).
+    # Errors at in-support points still propagate from the residual terms.
+    lp = priorlogpdf(ltd, θ)
+    _primal_value(lp) == -Inf && return oftype(lp, -Inf)
+    ll = lp + physics_loglikelihood(ltd, θ) + L2LossData(ltd, θ)
     ltd.data_phys === nothing || (ll += ltd.data_phys(θ))
     ltd.L2_loss2 === nothing || (ll += ltd.L2_loss2(θ, ltd.phynewstd))
     return ll
 end
+
+_primal_value(x::ForwardDiff.Dual) = _primal_value(ForwardDiff.value(x))
+_primal_value(x) = x
 
 LogDensityProblems.dimension(ltd::PDELogTargetDensity) = ltd.dim
 
@@ -108,7 +117,7 @@ are accumulated here.
 function _diff_spec(diff_term)
     orders = Dict{Any, Int}()
     t = unwrap(diff_term)
-    while iscall(t) && operation(t) isa ModelingToolkit.Differential
+    while iscall(t) && operation(t) isa Differential
         op = operation(t)
         iv = unwrap(op.x)
         orders[iv] = get(orders, iv, 0) + (hasproperty(op, :order) ? Int(op.order) : 1)
@@ -125,7 +134,7 @@ row, the estimated-parameter count, and the map from depvar operations to the in
 of their network in `unique_networks`.
 """
 function _point_eval_setup(pde_system, md, net_lengths)
-    depvars = ModelingToolkit.get_dvs(pde_system)
+    depvars = get_dvs(pde_system)
     depvar_syms = [Symbol(operation(unwrap(dv))) for dv in depvars]
     ivs = collect(get_ivs(pde_system))
     ps = collect(md.ps)
@@ -145,7 +154,8 @@ function _point_eval_setup(pde_system, md, net_lengths)
         )
     end
     return (;
-        depvar_syms, depvar_set = Set(depvar_syms), nets, net_of, ps,
+        depvar_syms, depvar_calls = [unwrap(dv) for dv in depvars],
+        depvar_set = Set(depvar_syms), nets, net_of, ps,
         ninv = md.disc.param_estim ? length(ps) : 0,
         iv_index = Dict(unwrap(iv) => i for (i, iv) in enumerate(ivs)),
         offsets = _net_offsets(net_lengths),
@@ -160,26 +170,25 @@ function _net_index(net_of, dep_op)
     end
 end
 
+function _shift_coords(Xbatch, dims, s)
+    return map(CartesianIndices(Xbatch)) do idx
+        idx[1] in dims ? Xbatch[idx] + s : Xbatch[idx] + zero(s)
+    end
+end
+
 """
-Batched central finite difference of `eval_at` along the direction that shifts all
-coordinate rows in `dims` together. Primal steps in `X` keep the outer AdvancedHMC
-`ForwardDiff` seed on `θ` propagating through the network.
+Batched `n`-th coordinate derivative of `eval_at` along the direction that
+shifts all coordinate rows in `dims` together, by nested `ForwardDiff`
+coordinate AD. Every output column of `eval_at` depends only on its own
+coordinate column, so one shared shift gives each column's derivative. The
+coordinate duals nest inside the outer AdvancedHMC `ForwardDiff` seed on
+`θ`, so weight gradients of the derivative are exact for differentiable
+trial networks at any coordinate scale or offset.
 """
-function _batched_nth(eval_at, Xbatch, dims, n::Int; ε = 1.0e-3)
+function _batched_nth(eval_at, Xbatch, dims, n::Int)
     n == 0 && return eval_at(Xbatch)
-    Xp = copy(Xbatch)
-    Xm = copy(Xbatch)
-    for dim in dims
-        @views Xp[dim, :] .+= ε
-        @views Xm[dim, :] .-= ε
-    end
-    if n == 1
-        return (eval_at(Xp) .- eval_at(Xm)) ./ (2ε)
-    end
-    return (
-        _batched_nth(eval_at, Xp, dims, n - 1; ε = ε) .-
-            _batched_nth(eval_at, Xm, dims, n - 1; ε = ε)
-    ) ./ (2ε)
+    shifted = s -> _batched_nth(eval_at, _shift_coords(Xbatch, dims, s), dims, n - 1)
+    return ForwardDiff.derivative(shifted, zero(eltype(Xbatch)))
 end
 
 _opname(op) = op isa Union{Symbol, SymbolicUtils.BasicSymbolic} ? Symbol(op) :
@@ -202,7 +211,7 @@ function _eq_term_map(ex, depvar_set, iv_index)
             return nothing
         end
         op = operation(t)
-        if op isa ModelingToolkit.Differential
+        if op isa Differential
             push!(diffs, t)
         elseif !iscall(op) && _opname(op) in depvar_set
             push!(calls, t)
@@ -231,7 +240,7 @@ end
 
 function _point_term_spec(term, X, setup)
     (; iv_index, net_of, nets) = setup
-    if !(operation(term) isa ModelingToolkit.Differential)
+    if !(operation(term) isa Differential)
         ni = _net_index(net_of, operation(term))
         return (; ni, coords = _term_coords(arguments(term), X, iv_index), dim_orders = ())
     end
@@ -269,35 +278,6 @@ function _param_value(ics, p)
     return _as_float(v === nothing ? getdefault(unwrap(p)) : v)
 end
 
-"""
-Find callable depvar terms `u(x,t)` in equations whose operation name matches `depvars`.
-"""
-function _depvar_call_map(eqs, depvars)
-    depvar_set = Set(Symbol(d) for d in depvars)
-    found = Dict{Symbol, Any}()
-    function _search(term)
-        t = SymbolicUtils.unwrap(term)
-        if SymbolicUtils.iscall(t)
-            op = SymbolicUtils.operation(t)
-            if !(op isa ModelingToolkit.Differential) && !SymbolicUtils.iscall(op)
-                name = Symbol(op)
-                if name in depvar_set && !haskey(found, name)
-                    found[name] = t
-                end
-            end
-            for arg in SymbolicUtils.arguments(t)
-                _search(arg)
-            end
-        end
-        return nothing
-    end
-    for eq in eqs
-        _search(eq.lhs)
-        _search(eq.rhs)
-    end
-    return found
-end
-
 function _as_float(x)
     x = unwrap(x)
     if x isa Number
@@ -312,22 +292,27 @@ end
 """
 Build the NeuralPDE 6 data-quadrature / operator-masking likelihood.
 
-At each observational row the undifferentiated dependent variables are pinned to the
-observed values (via `Dict_differentials` masking), while Differential terms are
-evaluated from the trial network by batched central finite differences. Each PDE
+At each observational row the canonical undifferentiated dependent-variable
+call (the dependent variable at the full independent-variable arguments, as
+in `u(x, t)`) is pinned to the observed value, while Differential terms are
+evaluated from the trial network by coordinate AD. Every other distinct
+dependent-variable call in a masked equation (for example `u(0, t)`) is
+evaluated through the trial network at its own coordinates. Each PDE
 residual at each data point is a `Normal(0, phynewstd[eq])` likelihood contribution.
 """
 function build_data_quadrature(
         pde_system, Dict_differentials, dataset, network_fns, net_lengths, md
     )
-    eqs = ModelingToolkit.get_eqs(pde_system)
+    eqs = get_eqs(pde_system)
     setup = _point_eval_setup(pde_system, md, net_lengths)
     (; depvar_syms, depvar_set, iv_index, ninv, ps, offsets) = setup
     param_syms = [unwrap(p) for p in ps]
     ics = initial_conditions(md.pdesys)
 
     eqs_masked = [SymbolicUtils.substitute(eq, Dict_differentials) for eq in eqs]
-    call_map = _depvar_call_map(eqs, depvar_syms)
+    canonical_calls = Dict(
+        depvar_syms[i] => setup.depvar_calls[i] for i in eachindex(depvar_syms)
+    )
 
     length(dataset) == length(depvar_syms) || throw(
         ArgumentError(
@@ -348,14 +333,38 @@ function build_data_quadrature(
             for (term, placeholder) in Dict_differentials
     )
     placeholder_syms = collect(keys(diff_specs))
-    u_syms = [call_map[name] for name in depvar_syms if haskey(call_map, name)]
-    u_names = [name for name in depvar_syms if haskey(call_map, name)]
-    residual_fns = map(eqs_masked) do eqm
-        expr = eqm.lhs - eqm.rhs
-        _, _, freeivs = _eq_term_map(expr, depvar_set, iv_index)
-        args = (placeholder_syms..., u_syms..., freeivs..., param_syms...)
-        rfn = Symbolics.build_function(expr, args...; expression = Val{false})
-        return (; rfn, freeivs)
+    # Bind every distinct dependent-variable call of each masked equation:
+    # the canonical call takes the observed values, any other call (and any
+    # unmasked Differential term) is evaluated by the trial network at its
+    # own coordinates. Each term gets its own placeholder, so two calls to
+    # the same dependent variable never collide in the generated function.
+    residual_fns = map(enumerate(eqs_masked)) do (eq_i, eqm)
+        expr = unwrap(eqm.lhs - eqm.rhs)
+        diffs, calls, freeivs = _eq_term_map(expr, depvar_set, iv_index)
+        terms = unique(vcat(calls, diffs))
+        bindings = []
+        subs = Dict{Any, Any}()
+        for (k, term) in enumerate(terms)
+            ph = unwrap(Symbolics.variable(Symbol(:dq_, eq_i, :_, k)))
+            subs[term] = ph
+            name = if operation(term) isa Differential
+                nothing
+            else
+                _opname(operation(term))
+            end
+            binding = if name !== nothing && isequal(term, get(canonical_calls, name, nothing))
+                (; ph, kind = :observed, name, spec = nothing)
+            else
+                (; ph, kind = :network, name, spec = _point_term_spec(term, coords, setup))
+            end
+            push!(bindings, binding)
+        end
+        expr_sub = isempty(subs) ? expr : SymbolicUtils.substitute(expr, subs)
+        args = (
+            placeholder_syms..., (b.ph for b in bindings)..., freeivs..., param_syms...,
+        )
+        rfn = Symbolics.build_function(expr_sub, args...; expression = Val{false})
+        return (; rfn, freeivs, bindings)
     end
 
     function L2_loss2(θ, phynewstd)
@@ -377,11 +386,21 @@ function build_data_quadrature(
         diff_mat = map(placeholder_syms) do placeholder
             _eval_point_term(diff_specs[placeholder], network_fns, nnθ, offsets)
         end
+        binding_mats = map(residual_fns) do residual
+            map(residual.bindings) do b
+                b.kind === :network ?
+                    _eval_point_term(b.spec, network_fns, nnθ, offsets) : nothing
+            end
+        end
 
         for j in 1:n_rows
             dvals = ntuple(i -> diff_mat[i][j], length(placeholder_syms))
-            uvals = ntuple(i -> T(depvar_vals[u_names[i]][j]), length(u_names))
             for (eq_i, residual) in enumerate(residual_fns)
+                uvals = ntuple(length(residual.bindings)) do i
+                    b = residual.bindings[i]
+                    b.kind === :observed ? T(depvar_vals[b.name][j]) :
+                        binding_mats[eq_i][i][j]
+                end
                 r = residual.rfn(
                     dvals..., uvals...,
                     (Xbatch[iv_index[iv], j] for iv in residual.freeivs)..., pvals...
@@ -396,11 +415,54 @@ function build_data_quadrature(
     return L2_loss2
 end
 
+function _validate_observational_dataset(dataset, n_depvars, n_ivs, name)
+    dataset === nothing && return nothing
+    length(dataset) == n_depvars || throw(
+        ArgumentError(
+            "`$name` must contain one matrix per dependent variable " *
+                "($n_depvars), got $(length(dataset))"
+        )
+    )
+    all(data -> size(data, 2) == n_ivs + 1, dataset) || throw(
+        ArgumentError(
+            "`$name` columns must be observed values followed by all coordinates"
+        )
+    )
+    return dataset
+end
+
+function _term_depvar_name(term)
+    if operation(term) isa Differential
+        dep_op, _, _ = _diff_spec(term)
+        return _opname(dep_op)
+    end
+    return _opname(operation(term))
+end
+
+"""
+Coordinate batch of one residual under the per-variable dataset mapping: the
+coordinates of the variables appearing in the residual, with each shared
+coordinate row kept once. Only coordinate columns are used; the value column
+is a placeholder (observed values enter through `L2LossData` per variable).
+"""
+function _residual_coord_dataset(eq, dataset, setup)
+    ex = unwrap(eq.lhs - eq.rhs)
+    diffs, calls, _ = _eq_term_map(ex, setup.depvar_set, setup.iv_index)
+    names = unique(filter(!isnothing, _term_depvar_name.(vcat(diffs, calls))))
+    idxs = filter(!isnothing, [findfirst(==(name), setup.depvar_syms) for name in names])
+    isempty(idxs) && (idxs = collect(eachindex(dataset)))
+    coord_rows = unique(mapreduce(i -> dataset[i][:, 2:end], vcat, idxs); dims = 1)
+    return hcat(zeros(size(coord_rows, 1)), coord_rows)
+end
+
 """
 Build the NeuralPDE 6 `datapde`/`databc` likelihood: each PDE and boundary residual is
 also evaluated at the observational coordinates, with the trial network supplying
 every dependent-variable term — undifferentiated calls directly and `Differential`
-terms by batched central finite differences. Each residual batch is a
+terms by coordinate AD. Datasets follow the per-variable mapping of
+[`BayesianPINN`](@ref): matrix `i` holds the observations of dependent
+variable `i`, and each residual is evaluated on the coordinates of the
+variables it contains. Each residual batch is a
 `Normal(0, phystd[eq])` (PDE equations) or `Normal(0, bcstd[eq])` (boundary
 conditions) likelihood contribution.
 """
@@ -432,20 +494,31 @@ function build_physics_at_points(
     end
 
     preps = []
+    n_depvars = length(setup.depvar_syms)
     for (eqs, dataset, stds) in (
-            (ModelingToolkit.get_eqs(pde_system), dataset_pde, phystd),
-            (ModelingToolkit.get_bcs(pde_system), dataset_bc, bcstd),
+            (get_eqs(pde_system), dataset_pde, phystd),
+            (get_bcs(pde_system), dataset_bc, bcstd),
         )
         dataset === nothing && continue
-        length(dataset) in (1, length(eqs)) || throw(
+        # Per-variable matrices are the public mapping; a single shared
+        # matrix and a per-equation list remain as coordinate-batch forms
+        # when their counts cannot be per-variable.
+        length(dataset) in (1, n_depvars, length(eqs)) || throw(
             ArgumentError(
-                "dataset-point physics requires one shared dataset or one dataset per equation"
+                "dataset-point physics requires one dataset matrix per " *
+                    "dependent variable, one shared dataset, or one dataset per equation"
             )
         )
         all(data -> size(data, 2) == length(iv_index) + 1, dataset) ||
             throw(ArgumentError("dataset columns must be observed values followed by all coordinates"))
         for (i, eq) in enumerate(eqs)
-            data = length(dataset) == 1 ? only(dataset) : dataset[i]
+            data = if length(dataset) == n_depvars
+                _residual_coord_dataset(eq, dataset, setup)
+            elseif length(dataset) == 1
+                only(dataset)
+            else
+                dataset[i]
+            end
             push!(preps, prep(eq, data, stds[i]))
         end
     end
@@ -510,6 +583,22 @@ function _merge_dataset(dataset_pde, dataset_bc)
     elseif dataset_pde === nothing
         return dataset_bc
     else
+        # Both follow the per-variable mapping, so rows merge per variable.
+        length(dataset_pde) == length(dataset_bc) || throw(
+            ArgumentError(
+                "PDE and boundary observational datasets must each contain " *
+                    "one matrix per dependent variable"
+            )
+        )
+        all(
+            i -> size(dataset_pde[i], 2) == size(dataset_bc[i], 2),
+            eachindex(dataset_pde)
+        ) || throw(
+            ArgumentError(
+                "PDE and boundary observational datasets must have matching " *
+                    "columns per dependent variable"
+            )
+        )
         return [vcat(dataset_pde[i], dataset_bc[i]) for i in eachindex(dataset_pde)]
     end
 end
@@ -542,7 +631,10 @@ function _saveat_grid(md, saveats)
 end
 
 function _product_coords(grids)
-    return reduce(hcat, collect.(Iterators.product(grids...)))
+    # Always a `length(grids) × npoints` matrix, including a single-point
+    # product (one element per axis), so the network input keeps its shape.
+    cols = [vec(collect(pt)) for pt in Iterators.product(grids...)]
+    return isempty(cols) ? zeros(eltype(first(grids)), length(grids), 0) : hcat(cols...)
 end
 
 function inference(samples, md, saveats, numensemble, ℓπ)
@@ -626,12 +718,17 @@ estimated PDE parameters in `param`.
 sampled log-density, and collocation quadrature weights are ignored — every residual
 point has equal weight in the likelihood. Observational datasets and
 `Dict_differentials` require one single-output network per dependent variable, with
-arguments matching the system independent variables in order. Dataset-point physics
-accepts one shared coordinate batch or one batch per equation; other counts raise an
-`ArgumentError`. Data quadrature requires one dataset per dependent variable with
-matching coordinates and one `phynewstd` per PDE equation. Derivatives in both data
-terms use central finite differences with step `1e-3`, independently of the
-configured derivative method used by the discretized `System` costs.
+arguments matching the system independent variables in order. Observational
+datasets hold one matrix per dependent variable (matrix `i` is the observations
+of variable `i`), for both the PDE and boundary entries, independently of how
+many equations or boundary conditions the system has; each residual is
+evaluated on the coordinates of the variables it contains, and other counts
+raise an `ArgumentError`. Data quadrature additionally requires matching
+coordinates across the per-variable matrices and one `phynewstd` per PDE
+equation. Derivatives in both data terms use ForwardDiff coordinate AD
+through the trial network, independently of the configured derivative method
+used by the discretized `System` costs, so trial networks must be
+differentiable by ForwardDiff.
 
 ## Positional Arguments
 
@@ -650,8 +747,10 @@ configured derivative method used by the discretized `System` costs.
   from `Dict_differentials` (ignored when that keyword is `nothing`).
 * `Dict_differentials`: optional `Dict` mapping Differential trees in the PDE to
   placeholder symbols; enables the NeuralPDE 6 data-quadrature likelihood that pins
-  undifferentiated dependent variables to observations while evaluating derivatives
-  from the trial network.
+  each canonical undifferentiated dependent-variable call (at the full
+  independent-variable arguments) to the observations while evaluating
+  derivatives and any other distinct dependent-variable call (such as
+  `u(0, t)`) from the trial network at its own coordinates.
 * `priorsNNw`: `(mean, std)` of the isotropic Normal prior on network weights.
 * `param`: prior distributions of estimated PDE parameters (`param_estim = true`).
   Each coefficient starts at its discretized initial value if both the value and its
@@ -695,6 +794,14 @@ function NeuralPDE.ahmc_bayesian_pinn_pde(
 
     prob = SciMLBase.discretize(pde_system, pinn; adtype = AutoForwardDiff())
     md = pinn_metadata(prob)
+    _validate_observational_dataset(
+        dataset_pde, length(get_dvs(pde_system)), length(get_ivs(pde_system)),
+        "dataset_pde"
+    )
+    _validate_observational_dataset(
+        dataset_bc, length(get_dvs(pde_system)), length(get_ivs(pde_system)),
+        "dataset_bc"
+    )
 
     if pinn.param_estim && isempty(param)
         throw(
@@ -806,7 +913,7 @@ function NeuralPDE.ahmc_bayesian_pinn_pde(
         if pretrain_iters > 0
             train_prob = remake(prob; u0 = θ0)
             tres = SciMLBase.solve(
-                train_prob, OptimizationOptimisers.Adam(0.01); maxiters = pretrain_iters
+                train_prob, Adam(0.01); maxiters = pretrain_iters
             )
             # `solve` on the PDEBase discretization wraps the result into a
             # `PDENoTimeSolution`, whose `u` is the depvar => grid dictionary; the raw
@@ -842,7 +949,7 @@ function NeuralPDE.ahmc_bayesian_pinn_pde(
             Adaptor, MassMatrixAdaptor(metric),
             StepSizeAdaptor(targetacceptancerate, integrator)
         )
-        kern = AdvancedHMC.make_kernel(Kernel, integrator)
+        kern = ahmc_kernel(Kernel, integrator)
         samples, stats = sample(
             hamiltonian, kern, θ0, draw_samples, adaptor;
             progress = progress, verbose = verbose

@@ -1,6 +1,15 @@
-using AdvancedHMC, Distributions, LogDensityProblems, Lux, MCMCChains,
-    ModelingToolkit, NeuralPDE, Random, Test
+using AdvancedHMC, Distributions, ForwardDiff, LogDensityProblems, Lux, MCMCChains,
+    ModelingToolkit, NeuralPDE, Random, SciMLBase, Test
 using DomainSets: Interval
+using LinearAlgebra: I
+using SymbolicIndexingInterface: observed, symbolic_container
+
+const BPINN_RATE_CALLS = Ref(0)
+function bpinn_positive_rate(k)
+    BPINN_RATE_CALLS[] += 1
+    return k > zero(k) ? k : throw(DomainError(k, "rate must be positive"))
+end
+@register_symbolic bpinn_positive_rate(k)
 
 @testset "Bayesian PDE inverse initialization respects prior support" begin
     @parameters x t k
@@ -34,4 +43,36 @@ using DomainSets: Interval
             @test_throws "Bayesian PDE initial log density is" fit([0.0])
         end
     end
+end
+
+# A proposal outside the prior support must be rejected with -Inf before any
+# physics evaluation: the registered coefficient throws for nonpositive k.
+@testset "PDE target density rejects out-of-support proposals first" begin
+    ext = Base.get_extension(NeuralPDE, :NeuralPDEBPINNExt)
+    @parameters x k
+    @variables u(..)
+    @named sys = PDESystem(
+        Differential(x)(u(x)) ~ bpinn_positive_rate(k) * u(x), [u(0.0) ~ 1.0],
+        [x ∈ Interval(0.0, 1.0)], [x], [u(x)], [k];
+        initial_conditions = Dict(k => 1.0)
+    )
+    disc = PhysicsInformedNN(
+        Lux.Chain(Lux.Dense(1, 1; use_bias = false)), GridTraining(0.5);
+        param_estim = true, rng = Xoshiro(1)
+    )
+    prob = SciMLBase.discretize(sys, disc)
+    md = NeuralPDE.pinn_metadata(prob)
+    stds = ext._block_stds(md.blocks, [0.3], [0.4])
+    fns = [observed(symbolic_container(prob), b.residual) for b in md.blocks]
+    priors = Distributions.Distribution[MvNormal(zeros(1), I), LogNormal(0.0, 1.0)]
+    target = ext.PDELogTargetDensity(
+        2, prob, fns, stds, priors, 1, nothing, Float64[], (), [1],
+        Float64[], nothing, nothing
+    )
+    density(θ) = LogDensityProblems.logdensity(target, θ)
+    @test isfinite(density([0.5, 1.0]))
+    @test all(isfinite, ForwardDiff.gradient(density, [0.5, 1.0]))
+    BPINN_RATE_CALLS[] = 0
+    @test density([0.5, -1.0]) == -Inf
+    @test BPINN_RATE_CALLS[] == 0
 end

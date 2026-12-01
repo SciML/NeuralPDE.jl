@@ -30,11 +30,10 @@ run_qa(
     ei_kwargs = (;
         # Retain the reviewed Base.mapany, Base.Broadcast.dottable,
         # SymbolicUtils._iszero, and Symbolics.variables calls. ForwardDiff does not
-        # declare its derivative entry points public, and AdvancedHMC has no public
-        # equivalent for constructing a kernel from its public sampler specifications.
+        # declare its derivative entry points public.
         all_qualified_accesses_are_public = (;
             ignore = (
-                :_iszero, :derivative, :dottable, :jacobian, :make_kernel, :mapany,
+                :_iszero, :derivative, :dottable, :jacobian, :mapany,
                 :variables,
             ),
         ),
