@@ -401,17 +401,28 @@ function collocation_count(strategy::QuasiRandomTraining, kind, ivpos, bounds, p
 end
 
 function sample_points(strategy::QuasiRandomTraining, block::ResidualBlock, rng)
-    return _sample_points(strategy, block, rng, false)
+    return _qmc_points(block, _seed_sampling_alg(strategy.sampling_alg, rng, false))
 end
 
-_sample_points(strategy, block, rng, _) = sample_points(strategy, block, rng)
-
-function _sample_points(strategy::QuasiRandomTraining, block::ResidualBlock, rng, override)
+function _qmc_points(block::ResidualBlock, alg)
     lb, ub = block.bounds
-    X = QuasiMonteCarlo.sample(
-        block.npoints, lb, ub, _seed_sampling_alg(strategy.sampling_alg, rng, override)
-    )
+    X = QuasiMonteCarlo.sample(block.npoints, lb, ub, alg)
     return Matrix{eltype(lb)}(reshape(X, length(lb), block.npoints)), nothing
+end
+
+const _BuiltinQMCSampler = Union{
+    FaureSample, GridSample, HaltonSample, KroneckerSample, LatinHypercubeSample,
+    LatticeRuleSample, RandomSample, RandomizedHaltonSample, SobolSample,
+    VanDerCorputSample,
+}
+
+# Sampling for `resample!` with an explicit `rng`.
+_sample_points_override(strategy, block, rng) = sample_points(strategy, block, rng)
+
+function _sample_points_override(
+        strategy::QuasiRandomTraining{<:_BuiltinQMCSampler}, block::ResidualBlock, rng
+    )
+    return _qmc_points(block, _seed_sampling_alg(strategy.sampling_alg, rng, true))
 end
 
 function _qmc_rng(configured, rng, override)

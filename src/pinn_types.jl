@@ -331,6 +331,7 @@ sol = solve(prob, Adam(0.01); maxiters = 1000)
     init_params
     rng <: AbstractRNG
     init_rng <: AbstractRNG
+    rng_lock::ReentrantLock
     derivative <: AbstractDerivativeLowering
     param_estim::Bool
     additional_loss
@@ -355,8 +356,8 @@ function PhysicsInformedNN(
     init_rng = _owned_rng(rng)
     rng = _owned_rng(rng)
     return PhysicsInformedNN(
-        chain, strategy, init_params, rng, init_rng, derivative, param_estim,
-        additional_loss, boundary_policy, integral_alg, eval_points
+        chain, strategy, init_params, rng, init_rng, ReentrantLock(), derivative,
+        param_estim, additional_loss, boundary_policy, integral_alg, eval_points
     )
 end
 
@@ -374,10 +375,30 @@ function _owned_rng(rng::AbstractRNG)
     try
         Random.seed!(owned, seed)
     catch err
-        err isa MethodError && err.f === Random.seed! && err.args === (owned, seed) || rethrow()
+        _unsupported_reseed(err, owned, seed) || rethrow()
         return copy(rng)
     end
     return owned
+end
+
+# Implements no `seed!`, so it dispatches to whatever generic fallbacks `Random` has.
+struct _UnseedableRNG <: AbstractRNG end
+
+# From Julia 1.13 the generic `seed!(::AbstractRNG, seed)` retries with a seeding RNG,
+# and the `MethodError` names that RNG instead of `seed`.
+function _unsupported_reseed(err, rng, seed)
+    err isa MethodError && err.f === Random.seed! && length(err.args) == 2 &&
+        err.args[1] === rng || return false
+    retried = err.args[2]
+    retried === seed && return true
+    return retried isa AbstractRNG && _generic_reseed(rng, seed) && _generic_reseed(rng, retried)
+end
+
+function _generic_reseed(rng, seed)
+    own = Tuple{typeof(rng), typeof(seed)}
+    generic = Tuple{_UnseedableRNG, typeof(seed)}
+    return hasmethod(Random.seed!, own) && hasmethod(Random.seed!, generic) &&
+        which(Random.seed!, own) === which(Random.seed!, generic)
 end
 
 _check_integral_alg(::Nothing) = nothing

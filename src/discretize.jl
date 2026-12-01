@@ -446,11 +446,13 @@ function operating_point(md::PINNMetadata, rng)
     for net in unique_networks(md.networks)
         op[net.θ] = getdefault(net.θ)
     end
-    for b in md.blocks
-        b.xs === nothing && continue
-        X, W = sample_points(md.disc.strategy, b, rng)
-        op[b.xs] = X
-        b.w === nothing || (op[b.w] = W)
+    lock(md.disc.rng_lock) do
+        for b in md.blocks
+            b.xs === nothing && continue
+            X, W = sample_points(md.disc.strategy, b, rng)
+            op[b.xs] = X
+            b.w === nothing || (op[b.w] = W)
+        end
     end
     ics = initial_conditions(md.pdesys)
     for p in md.ps
@@ -472,6 +474,11 @@ md = pinn_metadata(prob)
 cb = (state, loss) -> (resample!(state.p, md); false)
 solve(prob, Adam(); callback = cb, maxiters = 1000)
 ```
+
+Without `rng`, every block is drawn through [`NeuralPDE.sample_points`](@ref). With it,
+the built-in QMC samplers draw from `rng`, and all other strategies and samplers receive
+it through `sample_points`. Calls that use the discretization's sampling generator are
+serialized, so problems sharing a discretization can be resampled from concurrent tasks.
 
 Stochastic training uses the discretization's sampling generator by default. Pass an
 explicit seeded generator to resample deterministically and independently of that stream:
@@ -501,17 +508,26 @@ function resample!(p, md::PINNMetadata; rng = nothing)
     sys = md.metadata[]
     sys === nothing && throw(ArgumentError("`resample!` needs metadata from `discretize`."))
     resamples(md.disc.strategy) || return p
-    override = rng !== nothing
-    sampling_rng = override ? rng : md.disc.rng
+    if rng === nothing
+        lock(md.disc.rng_lock) do
+            _resample_blocks!(sample_points, p, sys, md, md.disc.rng)
+        end
+    else
+        _resample_blocks!(_sample_points_override, p, sys, md, rng)
+    end
+    return p
+end
+
+function _resample_blocks!(draw, p, sys, md, rng)
     for b in md.blocks
         b.xs === nothing && continue
-        X, W = _sample_points(md.disc.strategy, b, sampling_rng, override)
+        X, W = draw(md.disc.strategy, b, rng)
         setp(sys, b.xs)(p, _similar_array(getp(sys, b.xs)(p), X))
         if b.w !== nothing
             setp(sys, b.w)(p, _similar_array(getp(sys, b.w)(p), W))
         end
     end
-    return p
+    return nothing
 end
 resample!(prob::OptimizationProblem; kwargs...) = resample!(prob.p, pinn_metadata(prob); kwargs...)
 

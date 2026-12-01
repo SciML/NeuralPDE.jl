@@ -504,6 +504,86 @@ Random.seed!(::RejectSeedRNG, ::UInt64) = throw(ArgumentError("invalid reseed st
     @test source.inner == expected
 end
 
+struct ForwardingSeedRNG <: AbstractRNG
+    inner::Xoshiro
+end
+
+Random.rand(rng::ForwardingSeedRNG, ::Type{Float64}) = rand(rng.inner, Float64)
+Base.copy(rng::ForwardingSeedRNG) = ForwardingSeedRNG(copy(rng.inner))
+Random.seed!(rng::ForwardingSeedRNG, seed::UInt64) = Random.seed!(rng, Xoshiro(seed))
+
+@testset "errors from a custom reseed implementation propagate" begin
+    @test_throws MethodError PhysicsInformedNN(
+        chain, StochasticTraining(16); rng = ForwardingSeedRNG(Xoshiro(3))
+    )
+end
+
+struct HookSampler <: QuasiMonteCarlo.SamplingAlgorithm
+    fraction::Base.RefValue{Float64}
+end
+
+hook_batch(block, fraction) =
+    repeat(block.bounds[1] .+ fraction .* (block.bounds[2] .- block.bounds[1]), 1, block.npoints)
+
+function NeuralPDE.sample_points(
+        strategy::QuasiRandomTraining{HookSampler}, block::NeuralPDE.ResidualBlock, rng
+    )
+    return hook_batch(block, strategy.sampling_alg.fraction[]), nothing
+end
+
+@testset "custom sampler through the sample_points hook" begin
+    fraction = Ref(0.25)
+    strategy = QuasiRandomTraining(16; sampling_alg = HookSampler(fraction))
+    hprob = discretize(pde_system, PhysicsInformedNN(chain, strategy))
+    blocks = pinn_metadata(hprob).blocks
+    check_batches() = for block in blocks
+        @test getp(hprob, block.xs)(hprob) == hook_batch(block, fraction[])
+    end
+    check_batches()
+    fraction[] = 0.5
+    resample!(hprob)
+    check_batches()
+    fraction[] = 0.75
+    resample!(hprob; rng = Xoshiro(42))
+    check_batches()
+end
+
+struct YieldingTraining <: NeuralPDE.AbstractTrainingStrategy end
+
+NeuralPDE.collocation_count(::YieldingTraining, kind, ivpos, bounds, pinned) = 8
+NeuralPDE.resamples(::YieldingTraining) = true
+
+function NeuralPDE.sample_points(::YieldingTraining, block::NeuralPDE.ResidualBlock, rng)
+    X = zeros(length(block.bounds[1]), block.npoints)
+    for j in axes(X, 2)
+        X[:, j] .= rand(rng, size(X, 1))
+        yield()
+    end
+    return X, nothing
+end
+
+@testset "concurrent default sampling matches serial sampling" begin
+    serial(f, probs) = map(f, probs)
+    concurrent(f, probs) = fetch.([Threads.@spawn f(prob) for prob in probs])
+    function resampled(prob)
+        resample!(prob)
+        return [copy(getp(prob, b.xs)(prob)) for b in pinn_metadata(prob).blocks]
+    end
+    function initial(prob)
+        pmd = pinn_metadata(prob)
+        op = NeuralPDE.operating_point(pmd, pmd.disc.rng)
+        return [op[b.xs] for b in pmd.blocks]
+    end
+    function batches(draw, run)
+        cdisc = PhysicsInformedNN(chain, YieldingTraining(); rng = Xoshiro(2))
+        probs = [discretize(pde_system, cdisc) for _ in 1:4]
+        return sort(run(draw, probs); by = x -> first(first(x))), cdisc.rng
+    end
+    for draw in (resampled, initial)
+        @test batches(draw, concurrent) == batches(draw, serial)
+    end
+end
+
 @testset "cost weights and quadrature weights" begin
     wprob = discretize(pde_system, disc; weights = [1.0, 10.0, 10.0, 10.0, 10.0])
     costs = [mean(abs2, getu(prob, b.residual)(prob)) for b in md.blocks]
