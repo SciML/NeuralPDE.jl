@@ -416,7 +416,16 @@ end
 function _normalize_state(::Type{T}, x::Ref{S}, seen) where {T, S}
     isassigned(x) || return Ref{S}()
     value = normalize_state(T, x[], seen)
-    return value isa S ? Ref{S}(value) : Ref(value)
+    value isa S && return Ref{S}(value)
+    # A cache already declared with a union type (for example
+    # `Ref{Union{Nothing, Vector{Float32}}}`) must keep every admissible
+    # assignment after precision conversion, so add the converted payload
+    # type to the union instead of narrowing the cache to that payload.
+    # A concretely typed `Ref` keeps the converted payload type: widening it
+    # to a union makes Enzyme's type analysis reject the differentiated
+    # objective, and no other assignment was admissible through it beyond
+    # conversion to the declared type.
+    return S isa Union ? Ref{Union{S, typeof(value)}}(value) : Ref(value)
 end
 _normalize_state(::Type{T}, x::SubArray, seen) where {T} = _normalize_state_alias(T, x, seen)
 _normalize_state(::Type{T}, x::_StateElementRef, seen) where {T} = _normalize_state_alias(T, x, seen)

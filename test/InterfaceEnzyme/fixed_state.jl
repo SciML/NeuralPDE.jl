@@ -38,6 +38,20 @@ function (l::RefCacheLayer)(x, ps, st)
     return ps.weight * x .+ st.primary[], st
 end
 
+struct ClearingCacheLayer <: LuxCore.AbstractLuxLayer end
+LuxCore.initialparameters(::AbstractRNG, ::ClearingCacheLayer) = (; weight = fill(0.8, 1, 1))
+function LuxCore.initialstates(::AbstractRNG, ::ClearingCacheLayer)
+    cache = Ref{Union{Nothing, Vector{Float32}}}(Float32[0.5])
+    return (; primary = cache, mirror = cache)
+end
+function (::ClearingCacheLayer)(x, ps, st)
+    cached = st.primary[]
+    st.mirror[] = nothing
+    @assert st.primary[] === nothing
+    st.primary[] = cached
+    return ps.weight * x .+ first(cached), st
+end
+
 struct CounterStateLayer <: LuxCore.AbstractLuxLayer end
 LuxCore.initialparameters(::AbstractRNG, ::CounterStateLayer) = (; weight = fill(0.8, 1, 1))
 LuxCore.initialstates(::AbstractRNG, ::CounterStateLayer) = (; counter = Ref(0.0))
@@ -201,6 +215,48 @@ end
         if was_assigned
             @test stored.primary[] === nothing
         end
+    end
+
+    @testset "union cache cleared through aliases" begin
+        chain = Chain(ClearingCacheLayer())
+        prob = discretize(
+            field_system, PhysicsInformedNN(chain, GridTraining(0.25); rng = Xoshiro(77))
+        )
+        @test eltype(prob.u0) == Float64
+        net = only(pinn_metadata(prob).networks)
+        model = ModelingToolkitNeuralNets.get_network(getdefault(net.NN))
+        stored = model.st.layer_1
+        buffer = stored.primary[]
+        @test stored.primary === stored.mirror
+        @test stored.mirror[] === buffer
+        @test buffer == [0.5]
+        @test Nothing <: eltype(stored.primary)
+        @test Vector{Float32} <: eltype(stored.primary)
+        @test Vector{Float64} <: eltype(stored.primary)
+        fresh = NeuralPDE.fresh_state(model).layer_1
+        @test fresh.primary === fresh.mirror
+        @test fresh.primary[] == [0.5]
+        @test fresh.primary[] !== buffer
+        fresh.primary[] = nothing
+        @test fresh.mirror[] === nothing
+        f32 = Float32[1.5]
+        fresh.mirror[] = f32
+        @test fresh.primary[] === f32
+        f64 = [2.5]
+        fresh.primary[] = f64
+        @test fresh.mirror[] === f64
+        fresh.mirror[] = nothing
+        @test fresh.primary[] === nothing
+        phi = NeuralPDE.trial_function(net, prob.u0)
+        X = [0.25 0.75]
+        ps, st = LuxCore.setup(Xoshiro(77), chain)
+        expected = first(chain(X, ps, st))
+        @test expected ≈ 0.8 .* X .+ 0.5
+        @test phi(X) == expected
+        @test phi(X) == expected
+        @test stored.primary[] === buffer
+        @test stored.mirror[] === buffer
+        @test buffer == [0.5]
     end
 
     @testset "isolated Ref state" begin
