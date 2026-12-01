@@ -183,7 +183,7 @@ inner derivatives (`Differential(τ)(u(τ))`) and nested `Integral` terms work a
 
 The same row-stacking applies outside integrals: dependent-variable calls with general
 scalar arguments (`u(t, x + 1)`, `u(2x)`, `u(t, 1 - x)`, including nested forms) lower
-through [`nn_vcat`](@ref) so each argument becomes a `1 × n` row of the network input.
+through [`nn_vcat`](@ref NeuralPDE.nn_vcat) so each argument becomes a `1 × n` row of the network input.
 Derivatives of such calls are derivatives of the composition under the finite-difference
 backend (`Dx(u(2x))` shifts the argument `2x`; literal coordinates in a mixed call such as
 `Dx(u(0.0, 2x))` stay fixed, including when a plain call is nested inside a general
