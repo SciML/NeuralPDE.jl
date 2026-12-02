@@ -31,7 +31,10 @@ Fokker-Planck equation over the spatial interval from `x_0` to `x_end`.
 - `dx`: Spatial grid spacing used to evaluate the solution.
 - `σ_var_bc`: Width of the Gaussian approximation to the initial condition.
 - `λ_ic`, `λ_norm`: Initial-condition and normalization loss weights.
-- `distrib`: Initial probability distribution.
+- `distrib`: Initial probability distribution. For a scalar state, each spatial training node
+  targets the average density in its cell, conditioned on `[x_0, x_end]`. The distribution
+  must assign positive mass to this interval. Choose `dx` small enough to resolve narrow
+  features within the interval.
 - `strategy`: Optional training strategy.
 - `autodiff`: Whether to use automatic differentiation for temporal derivatives.
 - `batch`: Whether to batch training points.
@@ -134,19 +137,189 @@ function SDEPINN(;
     )
 end
 
-function SciMLBase.__solve(
-        prob::SciMLBase.AbstractSDEProblem,
-        alg::SDEPINN,
-        args...;
-        dt = nothing,
-        abtol = 1.0f-6,
-        reltol = 1.0f-3,
-        saveat = nothing,
-        tstops = nothing,
-        maxiters = 200,
-        verbose = false,
-        kwargs...,
+# The cell-average initial density as a symbolic function of the spatial variable, so
+# that the initial condition of `SDEPINN` is enforced on the whole spatial grid. The runtime
+# method takes an untyped argument so that it is the most general method of the call.
+struct SDEInitialDensity{B, V}
+    boundaries::B
+    values::V
+end
+
+function (ρ::SDEInitialDensity)(x)
+    cell = searchsortedlast(ρ.boundaries, x) + 1
+    return convert(float(typeof(x)), ρ.values[cell])
+end
+
+@register_symbolic (ρ::SDEInitialDensity)(x)
+
+function _sdepinn_log_subtract(larger, smaller)
+    return larger <= smaller ? oftype(larger, -Inf) : larger + log(-expm1(smaller - larger))
+end
+
+function _sdepinn_log_add(a, b)
+    larger, smaller = max(a, b), min(a, b)
+    return isfinite(larger) ? larger + log1p(exp(smaller - larger)) : larger
+end
+
+function _sdepinn_log_quadrature_mass(distrib, lower, upper)
+    width = upper - lower
+    midpoint = lower + width / 2
+    offset = sqrt(3 / 5) * width / 2
+    left = Distributions.logpdf(distrib, midpoint - offset)
+    center = Distributions.logpdf(distrib, midpoint)
+    right = Distributions.logpdf(distrib, midpoint + offset)
+    return log(width) + _sdepinn_log_add(log(5 / 18) + _sdepinn_log_add(left, right), log(4 / 9) + center)
+end
+
+function _sdepinn_log_cell_mass(distrib, lower, upper)
+    # Use the smaller tail to keep interval probabilities resolvable when the CDF rounds to one.
+    if Distributions.cdf(distrib, lower) > 0.5
+        larger = Distributions.logccdf(distrib, lower)
+        smaller = Distributions.logccdf(distrib, upper)
+    else
+        larger = Distributions.logcdf(distrib, upper)
+        smaller = Distributions.logcdf(distrib, lower)
+    end
+    if distrib isa Distributions.ContinuousUnivariateDistribution &&
+            isfinite(larger) && abs(larger - smaller) <= min(sqrt(eps(larger)), 1.0e-3)
+        # Integrate in log space when cancellation dominates the cumulative difference.
+        log_mass = _sdepinn_log_quadrature_mass(distrib, lower, upper)
+        isfinite(log_mass) && return log_mass
+    end
+    return _sdepinn_log_subtract(larger, smaller)
+end
+
+function _sdepinn_log_cell_mass(distrib::Distributions.Uniform, lower, upper)
+    a, b = Distributions.params(distrib)
+    width = min(upper, b) - max(lower, a)
+    return width > 0 ? log(width) - log(b - a) : -Inf
+end
+
+_sdepinn_log_atom(distrib, x) = -Inf
+_sdepinn_log_atom(distrib::Distributions.DiscreteUnivariateDistribution, x) =
+    Distributions.logpdf(distrib, x)
+
+function _sdepinn_log_atom(distrib::Distributions.Censored{<:Any, Distributions.Continuous}, x)
+    return _sdepinn_affine_log_atom(zero(x), one(x), distrib, x)
+end
+
+function _sdepinn_mixture_log_mass(log_mass, distrib::Distributions.UnivariateMixture)
+    log_masses = [
+        log(p) + log_mass(component)
+            for (component, p) in zip(Distributions.components(distrib), Distributions.probs(distrib))
+            if !iszero(p)
+    ]
+    scale = maximum(log_masses)
+    return isfinite(scale) ? scale + log(sum(mass -> exp(mass - scale), log_masses)) : scale
+end
+
+function _sdepinn_log_cell_mass(distrib::Distributions.UnivariateMixture, lower, upper)
+    return _sdepinn_mixture_log_mass(distrib) do component
+        _sdepinn_log_cell_mass(component, lower, upper)
+    end
+end
+
+function _sdepinn_log_atom(distrib::Distributions.UnivariateMixture{Distributions.Continuous}, x)
+    return _sdepinn_mixture_log_mass(distrib) do component
+        _sdepinn_log_atom(component, x)
+    end
+end
+
+function _sdepinn_affine_preimage(shift, scale, distrib, x)
+    a, b = minimum(distrib), maximum(distrib)
+    x == shift + scale * a && return a
+    x == shift + scale * b && return b
+    return (x - shift) / scale
+end
+
+function _sdepinn_affine_log_atom(shift, scale, distrib, x)
+    return _sdepinn_log_atom(distrib, _sdepinn_affine_preimage(shift, scale, distrib, x))
+end
+
+function _sdepinn_affine_log_atom(
+        shift, scale, distrib::Distributions.Censored{<:Any, Distributions.Continuous}, x
     )
+    (; lower, upper, uncensored) = distrib
+    if lower !== nothing && x == shift + scale * lower
+        return Distributions.logpdf(distrib, lower)
+    elseif upper !== nothing && x == shift + scale * upper
+        return Distributions.logpdf(distrib, upper)
+    end
+    z = _sdepinn_affine_preimage(shift, scale, distrib, x)
+    if (lower === nothing || lower < z) && (upper === nothing || z < upper)
+        return _sdepinn_affine_log_atom(shift, scale, uncensored, x)
+    end
+    return -Inf
+end
+
+function _sdepinn_affine_log_atom(
+        shift, scale, distrib::Distributions.UnivariateMixture{Distributions.Continuous}, x
+    )
+    return _sdepinn_mixture_log_mass(distrib) do component
+        _sdepinn_affine_log_atom(shift, scale, component, x)
+    end
+end
+
+function _sdepinn_log_atom(distrib::Distributions.LocationScale{<:Any, Distributions.Continuous}, x)
+    shift, scale, base = Distributions.params(distrib)
+    return _sdepinn_affine_log_atom(shift, scale, base, x)
+end
+
+function _sdepinn_log_cell_mass(
+        distrib::Distributions.LocationScale{<:Any, Distributions.Continuous}, lower, upper
+    )
+    shift, scale, base = Distributions.params(distrib)
+    return _sdepinn_affine_log_cell_mass(shift, scale, base, lower, upper)
+end
+
+function _sdepinn_affine_log_cell_mass(shift, scale, distrib, lower, upper)
+    a = _sdepinn_affine_preimage(shift, scale, distrib, lower)
+    b = _sdepinn_affine_preimage(shift, scale, distrib, upper)
+    scale > 0 && return _sdepinn_log_cell_mass(distrib, a, b)
+    # An orientation reversal maps (lower, upper] to [b, a).
+    open_mass = _sdepinn_log_subtract(_sdepinn_log_cell_mass(distrib, b, a), _sdepinn_log_atom(distrib, a))
+    return _sdepinn_log_add(open_mass, _sdepinn_log_atom(distrib, b))
+end
+
+function _sdepinn_affine_log_cell_mass(shift, scale, distrib::Distributions.UnivariateMixture, lower, upper)
+    return _sdepinn_mixture_log_mass(distrib) do component
+        _sdepinn_affine_log_cell_mass(shift, scale, component, lower, upper)
+    end
+end
+
+function _sdepinn_initial_density(alg::SDEPINN)
+    (; distrib, x_0, x_end, dx) = alg
+    x_0 < x_end || throw(ArgumentError("`x_0` must be smaller than `x_end`."))
+    T = _param_eltype(alg.initial_parameters)
+    points = T(x_0):T(dx):T(x_end)
+    # The midpoints separate the existing training nodes into cells that cover the domain.
+    S = promote_type(Float64, T)
+    boundaries = map(zip(points, Iterators.drop(points, 1))) do (a, b)
+        midpoint = S(a) + (S(b) - S(a)) / 2
+        a < midpoint < b || throw(ArgumentError("The spatial grid is too fine to separate adjacent cells."))
+        return midpoint
+    end
+    edges = [x_0; boundaries; x_end]
+    widths = diff(edges)
+    all(>(0), widths) || throw(ArgumentError("The spatial grid must have positive cell widths."))
+    log_masses = _sdepinn_log_cell_mass.(Ref(distrib), edges[1:(end - 1)], edges[2:end])
+    # CDF differences account for (lower, upper]; include an atom at the left endpoint if present.
+    left_atom = _sdepinn_log_atom(distrib, x_0)
+    scale = max(left_atom, maximum(log_masses))
+    isfinite(scale) || throw(ArgumentError("`distrib` must assign positive mass to [x_0, x_end]."))
+    masses = exp.(log_masses .- scale)
+    masses[1] += exp(left_atom - scale)
+    values = (masses ./ sum(masses)) ./ widths
+    return SDEInitialDensity(boundaries, values)
+end
+
+"""
+    _sdepinn_pdesystem(prob, alg::SDEPINN)
+
+Build the Fokker-Planck `PDESystem` that `SDEPINN` trains on: the PDE in `(X, T)`, the
+initial density at `t₀` and zero-flux boundary conditions at `x_0` and `x_end`.
+"""
+function _sdepinn_pdesystem(prob, alg::SDEPINN)
     (; u0, tspan, f, g, p) = prob
     P = eltype(u0)
     t₀, t₁ = tspan
@@ -154,13 +327,7 @@ function SciMLBase.__solve(
     absorbing_bc = false
     reflective_bc = true
 
-    (;
-        x_0, x_end, Nt, dx, σ_var_bc, λ_ic, λ_norm,
-        distrib, optimalg, norm_loss_alg, initial_parameters, rng, adtype, chain,
-    ) = alg
-
-    dt = (t₁ - t₀) / Nt
-    ts = collect(t₀:dt:t₁)
+    (; x_0, x_end, distrib) = alg
 
     # Define FP PDE
     @parameters X, T
@@ -176,9 +343,10 @@ function SciMLBase.__solve(
             (p̂(X, T) * Dx((prob.g(X, p, T))^2))
     )
 
-    # IC symbolic equation form
+    # IC symbolic equation form. For a scalar state the initial density is enforced on the
+    # whole spatial domain at t₀; the point condition at `u0` alone leaves it undetermined.
     f_icloss = if u0 isa Number
-        (p̂(u0, t₀) - Distributions.pdf(distrib, u0) ~ P(0),)
+        (p̂(X, t₀) - _sdepinn_initial_density(alg)(X) ~ P(0),)
     else
         (p̂(u0[i], t₀) .- Distributions.pdf(distrib[i], u0[i]) ~ P(0) for i in 1:length(u0))
     end
@@ -226,6 +394,37 @@ function SciMLBase.__solve(
 
     domains = [X ∈ (x_0, x_end), T ∈ (t₀, t₁)]
 
+    @named pdesys = PDESystem(eq, bcs, domains, [X, T], [p̂(X, T)])
+    return pdesys
+end
+
+function SciMLBase.__solve(
+        prob::SciMLBase.AbstractSDEProblem,
+        alg::SDEPINN,
+        args...;
+        dt = nothing,
+        abtol = 1.0f-6,
+        reltol = 1.0f-3,
+        saveat = nothing,
+        tstops = nothing,
+        maxiters = 200,
+        verbose = false,
+        kwargs...,
+    )
+    (; u0, tspan) = prob
+    P = eltype(u0)
+    t₀, t₁ = tspan
+
+    (;
+        x_0, x_end, Nt, dx, λ_norm, optimalg, norm_loss_alg, initial_parameters, rng,
+        adtype, chain,
+    ) = alg
+
+    dt = (t₁ - t₀) / Nt
+    ts = collect(t₀:dt:t₁)
+
+    pdesys = _sdepinn_pdesystem(prob, alg)
+
     # Additional losses
     # TODO Handle normloss and ICloss for vector NN outputs !! -> will need to adjst x0, x_end, u0 handling for this
 
@@ -258,7 +457,6 @@ function SciMLBase.__solve(
         additional_loss = combined_additional
     )
 
-    @named pdesys = PDESystem(eq, bcs, domains, [X, T], [p̂(X, T)])
     opt_prob = discretize(pdesys, discretization; adtype = adtype)
     md = pinn_metadata(opt_prob)
     net = only(md.networks)
