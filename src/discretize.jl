@@ -357,7 +357,7 @@ function _state_alias_plan(x, seen, uniq)
     )
 end
 function _state_copy_plan(x::AbstractArray, seen, uniq)
-    return isbitstype(eltype(x)) ? x :
+    return isbitstype(eltype(x)) || isempty(x) ? x :
         _ArrayStatePlan(map(v -> _state_plan(v, seen, uniq), x))
 end
 
@@ -410,22 +410,27 @@ normalize_state(::Type{T}, x::Tuple, seen) where {T} = map(v -> normalize_state(
 normalize_state(::Type, x, seen) = x
 function _normalize_state(::Type{T}, x::AbstractArray, seen) where {T}
     eltype(x) <: AbstractFloat && return convert(AbstractArray{T}, x)
+    isempty(x) && return x
     return isbitstype(eltype(x)) && !(eltype(x) <: Union{Tuple, NamedTuple}) ?
         x : map(v -> normalize_state(T, v, seen), x)
 end
+
+_normalize_ref_type(::Type{T}, ::Type{Array{F, N}}) where {T, F <: AbstractFloat, N} = Array{T, N}
+function _normalize_ref_type(::Type{T}, ::Type{AbstractArray{F, N}}) where {T, F <: AbstractFloat, N}
+    return AbstractArray{T, N}
+end
+
+function _normalize_ref_type(::Type{T}, ::Type{S}) where {T, S}
+    # Keep the existing assignment types of union-typed caches.
+    return S isa Union ? Union{S, _normalize_ref_type(T, S.a), _normalize_ref_type(T, S.b)} : S
+end
+
 function _normalize_state(::Type{T}, x::Ref{S}, seen) where {T, S}
-    isassigned(x) || return Ref{S}()
+    normalized_type = _normalize_ref_type(T, S)
+    isassigned(x) || return Ref{normalized_type}()
     value = normalize_state(T, x[], seen)
-    value isa S && return Ref{S}(value)
-    # A cache already declared with a union type (for example
-    # `Ref{Union{Nothing, Vector{Float32}}}`) must keep every admissible
-    # assignment after precision conversion, so add the converted payload
-    # type to the union instead of narrowing the cache to that payload.
-    # A concretely typed `Ref` keeps the converted payload type: widening it
-    # to a union makes Enzyme's type analysis reject the differentiated
-    # objective, and no other assignment was admissible through it beyond
-    # conversion to the declared type.
-    return S isa Union ? Ref{Union{S, typeof(value)}}(value) : Ref(value)
+    value isa normalized_type && return Ref{normalized_type}(value)
+    return normalized_type isa Union ? Ref{Union{normalized_type, typeof(value)}}(value) : Ref(value)
 end
 _normalize_state(::Type{T}, x::SubArray, seen) where {T} = _normalize_state_alias(T, x, seen)
 _normalize_state(::Type{T}, x::_StateElementRef, seen) where {T} = _normalize_state_alias(T, x, seen)

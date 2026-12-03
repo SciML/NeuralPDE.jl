@@ -32,9 +32,10 @@ function LuxCore.initialstates(::AbstractRNG, l::RefCacheLayer)
     return (; primary = cache, mirror = cache)
 end
 function (l::RefCacheLayer)(x, ps, st)
-    st.primary[] = first(l.values)
-    @assert st.mirror[] == first(l.values)
-    st.mirror[] = last(l.values)
+    initial = copy(first(l.values))
+    st.primary[] = initial
+    @assert st.mirror[] == initial
+    st.mirror[] = copy(last(l.values))
     return ps.weight * x .+ st.primary[], st
 end
 
@@ -284,6 +285,37 @@ end
         @test buffer == [0.5]
     end
 
+    @testset "mixed-precision lazy cache: $Cache" for Cache in (
+            Vector{Float32}, Union{Nothing, Vector{Float32}},
+        )
+        new_cache = () -> Nothing <: Cache ? Ref{Cache}(nothing) : Ref{Cache}()
+        values = ([0.5], [1 / 3])
+        chain = Chain(RefCacheLayer(new_cache, values))
+        prob = discretize(
+            field_system, PhysicsInformedNN(chain, GridTraining(0.25); rng = Xoshiro(77))
+        )
+        net = only(pinn_metadata(prob).networks)
+        model = ModelingToolkitNeuralNets.get_network(getdefault(net.NN))
+        stored = model.st.layer_1
+        fresh = NeuralPDE.fresh_state(model).layer_1
+        @test stored.primary === stored.mirror
+        @test fresh.primary === fresh.mirror
+        @test fresh.primary !== stored.primary
+        @test Vector{Float64} <: eltype(stored.primary)
+        @test isassigned(stored.primary) == isassigned(new_cache())
+        @test isassigned(fresh.primary) == isassigned(stored.primary)
+        phi = NeuralPDE.trial_function(net, prob.u0)
+        @test only(phi(zeros(1, 1))) == 1 / 3
+        if Cache === Vector{Float32}
+            @test eltype(fresh.primary) === Vector{Float64}
+            @test fixed_state_default_gradient(prob) ≈
+                ForwardDiff.gradient(w -> prob.f(w, prob.p), prob.u0)
+            @test !isassigned(stored.primary)
+        else
+            @test stored.primary[] === nothing
+        end
+    end
+
     @testset "isolated Ref state" begin
         prob = discretize(
             field_system,
@@ -310,14 +342,26 @@ end
         @test prob.f(prob.u0, prob.p) ≈ loss
     end
 
-    @testset "required empty cache: $cache" for cache in (nothing, Float64[], (), NamedTuple())
+    @testset "required empty cache: $(typeof(cache))" for cache in (
+            nothing, Float64[], Vector{Float32}[], Matrix{Ref{Float64}}(undef, 0, 2),
+            (), NamedTuple(),
+        )
         chain = Chain(EmptyCacheLayer(cache))
         @test NeuralPDE.with_fixed_state(chain, Xoshiro(77), Float64) isa NeuralPDE.FixedStateLayer
         prob = discretize(
             field_system, PhysicsInformedNN(chain, GridTraining(0.25); rng = Xoshiro(77))
         )
         md = pinn_metadata(prob)
-        phi = NeuralPDE.trial_function(only(md.networks), prob.u0)
+        net = only(md.networks)
+        model = ModelingToolkitNeuralNets.get_network(getdefault(net.NN))
+        @test typeof(model.st.layer_1.cache) === typeof(cache)
+        fresh = NeuralPDE.fresh_state(model).layer_1.cache
+        @test typeof(fresh) === typeof(cache)
+        if cache isa AbstractArray
+            @test size(fresh) == size(cache)
+            @test fresh !== model.st.layer_1.cache
+        end
+        phi = NeuralPDE.trial_function(net, prob.u0)
         X = [0.25 0.75]
         @test phi(X) ≈ 0.8 .* X
         xs = vec(getp(prob, md.blocks[1].xs)(prob))
