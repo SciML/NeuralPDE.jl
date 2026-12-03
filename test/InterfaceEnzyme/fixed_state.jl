@@ -460,6 +460,45 @@ end
         @test fixed_state_default_gradient(prob) ≈ gradient
     end
 
+    @testset "stateful multiple branches" begin
+        Ds = Differential(s)
+        @named system = PDESystem(
+            [Ds(v(s)) ~ cos(s)], [v(0.0) ~ 0.0], [s ∈ Interval(0.0, 1.0)], [s], [v(s)]
+        )
+        periodic = Chain(PeriodicEmbedding([1], [2π]), Dense(2, 1))
+        reduce_branches = Parallel(+, NoOpLayer(), NoOpLayer())
+        chains = (
+            SkipConnection(periodic, +),
+            Parallel(+, periodic, Dense(1, 1)),
+            BranchLayer(periodic, Dense(1, 1); fusion = reduce_branches),
+            PairwiseFusion(+, periodic, Dense(1, 1)),
+            Maxout(periodic, Dense(1, 1)),
+        )
+        @testset "$(nameof(typeof(chain))) with $(nameof(typeof(derivative)))" for chain in chains,
+                derivative in (FiniteDifferenceDerivative(), EnzymeForwardDerivative())
+            prob = discretize(
+                system, PhysicsInformedNN(chain, GridTraining(0.25); rng = Xoshiro(77), derivative)
+            )
+            net = only(pinn_metadata(prob).networks)
+            model = ModelingToolkitNeuralNets.get_network(getdefault(net.NN))
+            branch_states = chain isa BranchLayer ? model.st.layers : model.st
+            periodic_state = chain isa SkipConnection ? branch_states : branch_states.layer_1
+            frequencies = periodic_state.layer_1.k
+            initial_frequencies = copy(frequencies)
+            @test prob.f.adtype isa AutoEnzyme
+            X = [0.1 0.7 0.4 0.7]
+            ps, st = LuxCore.setup(Xoshiro(77), chain)
+            expected = first(chain(X, ComponentArray{Float64}(ps), LuxCore.testmode(st)))
+            phi = NeuralPDE.trial_function(net, prob.u0)
+            @test phi(X) ≈ expected
+            @test hcat((phi(X[:, i:i]) for i in axes(X, 2))...) ≈ expected
+            @test fixed_state_default_gradient(prob) ≈
+                ForwardDiff.gradient(w -> prob.f(w, prob.p), prob.u0) rtol = 1.0e-6
+            @test phi(X) ≈ expected
+            @test frequencies == initial_frequencies
+        end
+    end
+
     @testset "captured-data loss for multi-network parameter estimation" begin
         @parameters t rate
         @variables u(..) v(..)

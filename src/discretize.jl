@@ -284,12 +284,13 @@ preserving aliases between fields of the state tree.
 end
 
 LuxCore.initialstates(::AbstractRNG, ::FixedStateLayer) = NamedTuple()
-# Fresh input and state storage avoids constant-memory activity errors in Enzyme's
-# differentiation of layer calls. `Lux.Chain` is applied one sublayer at a time so the
-# per-layer states are never merged into a tuple that Enzyme marks differentiable.
-(l::FixedStateLayer)(x, ps, st) = (_stateless_apply(l.layer, copy(x), ps, fresh_state(l)), st)
+# Enzyme needs independent input storage for leaf calls in different branches.
+# Evaluate containers without merging the updated sublayer states into the output.
+(l::FixedStateLayer)(x, ps, st) = (_stateless_apply(l.layer, x, ps, fresh_state(l)), st)
 
-_stateless_apply(layer, x, ps, st) = first(LuxCore.apply(layer, x, ps, st))
+_copy_layer_input(x) = copy(x)
+_copy_layer_input(x::Union{Tuple, NamedTuple}) = map(_copy_layer_input, x)
+_stateless_apply(layer, x, ps, st) = first(LuxCore.apply(layer, _copy_layer_input(x), ps, st))
 function _stateless_apply(layer::Chain, x, ps, st)
     return _chain_stateless_apply(layer, x, ps, st)
 end
@@ -300,6 +301,63 @@ end
     expr = :x
     for (i, f) in enumerate(fields)
         expr = :(_stateless_apply(chain[$i], $expr, ps.$f, st.$f))
+    end
+    return expr
+end
+
+function _stateless_apply(layer::SkipConnection, x, ps, st)
+    if layer.connection isa AbstractLuxLayer
+        y = _stateless_apply(layer.layers, x, ps.layers, st.layers)
+        return _stateless_apply(layer.connection, (y, x), ps.connection, st.connection)
+    end
+    y = _stateless_apply(layer.layers, x, ps, st)
+    return layer.connection(y, _copy_layer_input(x))
+end
+
+function _stateless_apply(layer::Parallel, x, ps, st)
+    if layer.connection isa AbstractLuxLayer
+        ys = _branch_stateless_apply(layer.layers, nothing, x, ps.layers, st.layers, Val(true))
+        return _stateless_apply(layer.connection, ys, ps.connection, st.connection)
+    end
+    return _branch_stateless_apply(layer.layers, layer.connection, x, ps, st, Val(true))
+end
+
+function _stateless_apply(layer::BranchLayer, x, ps, st)
+    if layer.fusion isa AbstractLuxLayer
+        ys = _branch_stateless_apply(layer.layers, nothing, x, ps.layers, st.layers, Val(false))
+        return _stateless_apply(layer.fusion, ys, ps.fusion, st.fusion)
+    end
+    return _branch_stateless_apply(layer.layers, layer.fusion, x, ps, st, Val(false))
+end
+
+function _stateless_apply(layer::Maxout, x, ps, st)
+    return _branch_stateless_apply(layer.layers, Base.BroadcastFunction(max), x, ps, st, Val(false))
+end
+
+@generated function _branch_stateless_apply(
+        layers::NamedTuple{names}, connection::C, x::X, ps, st, ::Val{split_input}
+    ) where {names, C, X, split_input}
+    input(i) = split_input && X <: Tuple ? :(x[$i]) : :x
+    calls = [
+        :(_stateless_apply(layers.$name, $(input(i)), ps.$name, st.$name))
+            for (i, name) in enumerate(names)
+    ]
+    combine = C === Nothing ? :tuple : :connection
+    return Expr(:call, combine, calls...)
+end
+
+function _stateless_apply(layer::PairwiseFusion, x, ps, st)
+    return _pairwise_stateless_apply(layer.layers, layer.connection, x, ps, st)
+end
+
+@generated function _pairwise_stateless_apply(
+        layers::NamedTuple{names}, connection, x::X, ps, st
+    ) where {names, X}
+    input(i) = X <: Tuple ? :(x[$i]) : :x
+    expr = input(1)
+    for (i, name) in enumerate(names)
+        y = :(_stateless_apply(layers.$name, $expr, ps.$name, st.$name))
+        expr = :(connection($y, _copy_layer_input($(input(i + 1)))))
     end
     return expr
 end
