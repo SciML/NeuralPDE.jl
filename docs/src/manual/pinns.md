@@ -183,17 +183,21 @@ inner derivatives (`Differential(τ)(u(τ))`) and nested `Integral` terms work a
 
 The same row-stacking applies outside integrals: dependent-variable calls with general
 scalar arguments (`u(t, x + 1)`, `u(2x)`, `u(t, 1 - x)`, including nested forms) lower
-through [`nn_vcat`](@ref NeuralPDE.nn_vcat) so each argument becomes a `1 × n` row of the network input.
-Derivatives of such calls are derivatives of the composition under the finite-difference
-backend (`Dx(u(2x))` shifts the argument `2x`; literal coordinates in a mixed call such as
-`Dx(u(0.0, 2x))` stay fixed, including when a plain call is nested inside a general
-argument, e.g. `Dx(u(u(0.0, y), 2x))`). Differentiating a general call with respect to a
-variable that appears only as a fixed literal (for example `Dx(u(0.0, 2y))`) gives zero; an
-equation in which every dependent-variable term is such a zero derivative does not depend
-on the networks and throws an `ArgumentError`. Use a plain call such as `Dx(u(0.0, y))` for
-a boundary derivative at a pinned coordinate. The plain boundary
-convention `Dx(u(1.0))` still shifts the pinned literal. Inside an `Integral` integrand
-every literal follows the boundary convention, in general calls as well:
+through [`nn_vcat`](@ref NeuralPDE.nn_vcat) so each argument becomes a `1 × n` row of the
+network input, evaluated at the collocation points of the declared independent variables
+(`u(t, x + 1)` is evaluated at the shifted points, which may leave the declared interval
+of `x`). Such an argument needs no domain of its own: an infinite one is declared for the
+discretization.
+
+Derivatives of general calls follow the plain-call convention of the finite-difference
+backend: the shift of `Differential(x)` translates every argument that contains `x`
+(`Dx(u(2x))` shifts `2x`) and also a literal in the slot of `x`, as for the boundary
+derivative `Dx(u(1.0))`. Writing ``∂_k u`` for the derivative of `u(x, y)` with respect to
+its ``k``-th argument, `Dx(u(0.0, 2x))` is ``∂_1 u + 2 ∂_2 u`` at ``(0, 2x)``, the same value
+as when the domain of `2x` is declared explicitly, and `Dx(u(0.0, 2y))` is the boundary
+derivative ``∂_1 u`` at ``(0, 2y)``. It is not the derivative of the map `x ↦ u(0.0, 2x)`
+with the literal held fixed. Inside an `Integral` integrand the literals follow the same
+convention:
 `Integral(τ in Interval(0, 1))(Dx(u(0.0, 2τ)))` integrates ``∂u/∂x`` at ``x = 0``.
 
 The quadrature rule is fixed-node only so the lowered term is a static array

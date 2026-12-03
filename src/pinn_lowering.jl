@@ -15,34 +15,6 @@ struct LoweringContext{X, I, G, N, P, D, T, E}
     integral_alg::E       # fixed-node rule for `Integral` terms
     extras::Vector{Any}   # parameters created by integral lowering (qf, ξ, w)
     tag::Symbol           # block tag used to name created parameters
-    # Whether general calls are lowered as compositions with fixed literal slots. Inside
-    # `Integral` integrands it is `false`: every literal follows the boundary convention.
-    compose::Bool
-    # Shift at the entry of the innermost enclosing general-call argument, or `nothing`.
-    # Plain-call literals move only by `shift - literal_base`, so an outer finite
-    # difference of `u(u(0.0, y), 2x)` does not move the inner `0.0`.
-    literal_base::Union{Nothing, Vector{T}}
-end
-
-function LoweringContext(
-        xs, iv_index, iv_global, networks, params, derivative, npoints, ::Type{T},
-        integral_alg, extras, tag, compose = true, literal_base = nothing
-    ) where {T}
-    return LoweringContext{
-        typeof(xs), typeof(iv_index), typeof(iv_global),
-        typeof(networks), typeof(params), typeof(derivative), T, typeof(integral_alg),
-    }(
-        xs, iv_index, iv_global, networks, params, derivative, npoints, T,
-        integral_alg, extras, tag, compose, literal_base
-    )
-end
-
-function _with_literal_base(ctx::LoweringContext, shift)
-    return LoweringContext(
-        ctx.xs, ctx.iv_index, ctx.iv_global, ctx.networks, ctx.params, ctx.derivative,
-        ctx.npoints, ctx.eltype, ctx.integral_alg, ctx.extras, ctx.tag, ctx.compose,
-        collect(ctx.eltype, shift)
-    )
 end
 
 _isnumber(ex) = ex isa Number || (ex isa SymbolicUtils.BasicSymbolic && SymbolicUtils.isconst(ex))
@@ -89,136 +61,19 @@ function lower(ex, ctx::LoweringContext, shift)
     return op(args...)
 end
 
-function _is_general_call(callargs, ctx::LoweringContext)
-    for a in callargs
-        a = unwrap(a)
-        (_isnumber(a) || haskey(ctx.iv_index, a)) || return true
-    end
-    return false
-end
-
-# Whether `ex` depends on the independent variable `x` under the lowering's semantics:
-# a plain call's literal in the `x` slot counts (boundary convention) unless the call
-# sits inside a general argument (`fixed`), where literals do not move. Used to reject
-# vacuous derivatives such as `Dx(u(0.0, 2y))`.
-function _composition_depends_on_iv(ex, x, ctx::LoweringContext, fixed = false)
-    ex = unwrap(ex)
-    isequal(ex, x) && return true
-    iscall(ex) || return false
-    op = operation(ex)
-    if op isa Symbolics.Integral
-        ivars = _integral_variables(op.domain)
-        lbs, ubs = _integral_bounds(op.domain.domain)
-        any(b -> _composition_depends_on_iv(b, x, ctx, fixed), (lbs..., ubs...)) &&
-            return true
-        any(v -> isequal(unwrap(v), x), ivars) && return false
-        return _composition_depends_on_iv(only(arguments(ex)), x, ctx, true)
-    elseif haskey(ctx.networks, op)
-        callargs = arguments(ex)
-        general = _is_general_call(callargs, ctx)
-        for (j, a) in enumerate(callargs)
-            a = unwrap(a)
-            if _isnumber(a)
-                !general && !fixed && isequal(unwrap(ctx.networks[op].args[j]), x) &&
-                    return true
-            elseif _composition_depends_on_iv(a, x, ctx, fixed || general)
-                return true
-            end
-        end
-        return false
-    end
-    return any(a -> _composition_depends_on_iv(a, x, ctx, fixed), arguments(ex))
-end
-
-function _involves_general_call(ex, ctx::LoweringContext)
-    ex = unwrap(ex)
-    iscall(ex) || return false
-    op = operation(ex)
-    op isa Symbolics.Integral && return false
-    if haskey(ctx.networks, op)
-        _is_general_call(arguments(ex), ctx) && return true
-    end
-    return any(a -> _involves_general_call(a, ctx), arguments(ex))
-end
-
-# A derivative of a composed general call along a variable that occurs only in fixed
-# literal slots, such as `Dx(u(0.0, 2y))`, lowers to zero.
-function _is_vacuous_derivative(ex, ctx::LoweringContext)
-    op = operation(ex)
-    op isa Differential && haskey(ctx.iv_global, unwrap(op.x)) || return false
-    inner = only(arguments(ex))
-    return _involves_general_call(inner, ctx) &&
-        !_composition_depends_on_iv(inner, unwrap(op.x), ctx)
-end
-
-# Whether `ex` contains a dependent-variable call or a `PDESystem` parameter outside
-# vacuous derivatives, integral bounds included; the integrand of an `Integral` uses no
-# composition semantics.
-function _has_live_term(ex, ctx::LoweringContext, composed = true)
-    ex = unwrap(ex)
-    haskey(ctx.params, ex) && return true
-    iscall(ex) || return false
-    op = operation(ex)
-    haskey(ctx.networks, op) && return true
-    composed && _is_vacuous_derivative(ex, ctx) && return false
-    if op isa Symbolics.Integral
-        lbs, ubs = _integral_bounds(op.domain.domain)
-        any(b -> _has_live_term(b, ctx, false), (lbs..., ubs...)) && return true
-        composed = false
-    end
-    return any(a -> _has_live_term(a, ctx, composed), arguments(ex))
-end
-
-function _has_vacuous_derivative(ex, ctx::LoweringContext)
-    ex = unwrap(ex)
-    iscall(ex) || return false
-    op = operation(ex)
-    op isa Symbolics.Integral && return false
-    _is_vacuous_derivative(ex, ctx) && return true
-    return any(a -> _has_vacuous_derivative(a, ctx), arguments(ex))
-end
-
-# Reject a residual whose only dependent-variable terms are vacuous derivatives: it would
-# be a constant. A vacuous term next to a live one (`Dx(u(0.0, 2y)) + u(x, y)`) is zero.
-function check_vacuous_derivatives(ex, ctx::LoweringContext)
-    (_has_vacuous_derivative(ex, ctx) && !_has_live_term(ex, ctx)) || return nothing
-    throw(
-        ArgumentError(
-            "The residual `$(ex)` does not depend on the networks: each dependent-variable \
-            call is differentiated with respect to a variable that appears only as a fixed \
-            literal in a general-argument call, which has no effect under composition \
-            semantics. Use a plain call such as `u(0.0, y)` for a boundary derivative at a \
-            pinned coordinate, or include the variable in a non-literal argument (for \
-            example `Dx(u(0.0, 2x))`)."
-        )
-    )
-end
-
 function lower_depvar(ex, ctx::LoweringContext, shift, directions = nothing)
     net = ctx.networks[operation(ex)]
     callargs = arguments(ex)
-    # Plain-call boundary convention: `Dx(u(1.0))` is ∂u/∂x at the pinned point, so the
-    # finite-difference shift is applied to the literal. In a general composition such as
-    # `Dx(u(0.0, 2x))` the derivative is of the map `x ↦ u(0.0, 2x)` and literals stay fixed;
-    # only free-coordinate / general argument rows pick up the shift (via `lower` below).
-    # Integrands keep the boundary convention for general calls too: `Dx(u(0.0, 2τ))`.
-    # A plain call nested inside a general argument moves its literals only by the shift
-    # accumulated inside that argument (`shift - literal_base`).
-    general = _is_general_call(callargs, ctx)
-    compose = general && ctx.compose
-    ctx_args = compose ? _with_literal_base(ctx, shift) : ctx
-    lshift = ctx.literal_base === nothing ? shift : shift .- ctx.literal_base
     rows = map(enumerate(callargs)) do (j, a)
         a = unwrap(a)
         if _isnumber(a)
             c = ctx.eltype(_number(a))
-            if !compose
-                slot = unwrap(net.args[j])
-                haskey(ctx.iv_global, slot) && (c += lshift[ctx.iv_global[slot]])
-            end
+            # Literal arguments translate along their slot in a derivative stencil.
+            slot = unwrap(net.args[j])
+            haskey(ctx.iv_global, slot) && (c += shift[ctx.iv_global[slot]])
             return _constant_input_row(ctx, net, c)
         end
-        r = lower(a, ctx_args, shift)
+        r = lower(a, ctx, shift)
         return _isarray(r) ? r : _constant_input_row(ctx, net, r)
     end
     X = foldl(nn_vcat, rows)

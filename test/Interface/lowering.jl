@@ -235,7 +235,7 @@ if optimization_reactant_loaded
     end
 end
 
-@testset "general arguments lower with nn_vcat and FD composition" begin
+@testset "general arguments lower with nn_vcat and literal-slot finite differences" begin
     @parameters x
     @variables u(..)
     Dx = Differential(x)
@@ -286,35 +286,43 @@ end
     @test getu(mprob, mmd.blocks[1].residual)(mprob) ≈
         zeros(size(getu(mprob, mmd.blocks[1].residual)(mprob))) atol = 1.0e-12
 
-    # Literal + general composition: Dx(u(0, 2x)) must keep the literal fixed.
-    # Declared signature u(x, y) so the literal occupies the differentiated slot;
-    # exact network u(a,b)=3a+5b ⇒ u(0,2x)=10x ⇒ Dx = 10 (not 13 from shifting 0).
+    # A literal in a mixed call keeps the plain-call finite-difference convention: the
+    # shift of `Dx` translates the literal slot as well as the argument `2x`. Declared
+    # signature u(x, y) so the literal occupies the differentiated slot; exact network
+    # u(a, b) = 3a + 5b ⇒ u(ε, 2(x + ε)) = 3ε + 10(x + ε) ⇒ Dx = 3 + 10 = 13. The same
+    # value results when the domain of `2x` is declared explicitly or synthesized.
     @parameters y
     chain_xy = Chain(Dense(2, 1))
     init_xy = [3.0, 5.0, 0.0]
-    @named litgen = PDESystem(
-        [Dx(u(0.0, 2x)) ~ 10.0], [u(0.0, 0.0) ~ 0.0],
-        [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)], [x, y], [u(x, y)]
-    )
-    lgdisc = PhysicsInformedNN(chain_xy, GridTraining(0.25); init_params = init_xy, rng = Xoshiro(9))
-    lgprob = discretize(litgen, lgdisc)
-    lgmd = pinn_metadata(lgprob)
-    lg_residual = getu(lgprob, lgmd.blocks[1].residual)(lgprob)
-    @test lg_residual ≈ zeros(size(lg_residual)) atol = 1.0e-7
-    # Manual FD of the composition x ↦ apply([0; 2x]): literal row stays 0.
-    apply_xy = getdefault(only(lgmd.networks).NN)
-    Xl = getp(lgprob, lgmd.blocks[1].xs)(lgprob)  # free ivs of Dx(u(0,2x)): only x
-    ε1 = eps(Float64)^(1 / 3)
-    Xp = vcat(zeros(1, size(Xl, 2)), 2 .* (Xl .+ ε1))
-    Xm = vcat(zeros(1, size(Xl, 2)), 2 .* (Xl .- ε1))
-    manual_litgen = (apply_xy(Xp, init_xy) .- apply_xy(Xm, init_xy)) ./ (2ε1)
-    @test lg_residual .+ 10 ≈ manual_litgen atol = 1.0e-7
-    @test manual_litgen ≈ fill(10.0, size(manual_litgen)) atol = 1.0e-7
-
-    # Plain calls nested in a general argument keep their literals fixed under an outer
-    # FD; a derivative inside the argument still uses the plain boundary convention.
-    # Expected values are hand algebra of u(a,b)=3a+5b, e.g. u(u(0,y),2x) = 15y + 10x.
     xy_domains = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    @testset "Dx(u(0, 2x)) with $label domains" for (label, doms) in [
+            ("synthesized", xy_domains),
+            ("explicit 2x", vcat(xy_domains, [(2x) ∈ Interval(0.0, 2.0)])),
+        ]
+        @named litgen = PDESystem(
+            [Dx(u(0.0, 2x)) ~ 13.0], [u(0.0, 0.0) ~ 0.0], doms, [x, y], [u(x, y)]
+        )
+        lgdisc = PhysicsInformedNN(
+            chain_xy, GridTraining(0.25); init_params = init_xy, rng = Xoshiro(9)
+        )
+        lgprob = discretize(litgen, lgdisc)
+        lgmd = pinn_metadata(lgprob)
+        lg_residual = getu(lgprob, lgmd.blocks[1].residual)(lgprob)
+        @test lg_residual ≈ zeros(size(lg_residual)) atol = 1.0e-7
+        # Manual FD of x ↦ apply([0 + ε; 2(x + ε)]): the literal row moves with the shift.
+        apply_xy = getdefault(only(lgmd.networks).NN)
+        Xl = getp(lgprob, lgmd.blocks[1].xs)(lgprob)  # free ivs of Dx(u(0,2x)): only x
+        ε1 = eps(Float64)^(1 / 3)
+        Xp = vcat(fill(ε1, 1, size(Xl, 2)), 2 .* (Xl .+ ε1))
+        Xm = vcat(fill(-ε1, 1, size(Xl, 2)), 2 .* (Xl .- ε1))
+        manual_litgen = (apply_xy(Xp, init_xy) .- apply_xy(Xm, init_xy)) ./ (2ε1)
+        @test lg_residual .+ 13 ≈ manual_litgen atol = 1.0e-7
+        @test manual_litgen ≈ fill(13.0, size(manual_litgen)) atol = 1.0e-7
+    end
+
+    # Plain calls nested in a general argument follow the same convention: literals in
+    # plain calls translate with the outer shift. Expected values are hand algebra of
+    # u(a,b)=3a+5b, e.g. Dx(u(u(0,y),2x)): u(u(ε,y),2(x+ε)) = 3(3ε + 5y) + 10(x+ε) ⇒ 19.
     xy_residual = function (eq)
         sys = PDESystem(
             [eq], [u(0.0, 0.0) ~ 0.0], xy_domains, [x, y], [u(x, y)]; name = :nested
@@ -326,22 +334,24 @@ end
         return getu(p, pinn_metadata(p).blocks[1].residual)(p)
     end
     for eq in [
-            Dx(u(u(0.0, y), 2x)) ~ 10.0,
-            Dx(u(u(0.0, x), 2x)) ~ 25.0,
+            Dx(u(u(0.0, y), 2x)) ~ 19.0,
+            Dx(u(u(0.0, x), 2x)) ~ 34.0,
             u(Dx(u(0.0, y)), 2x) ~ 9 + 10x,
             Dx(u(Dx(u(0.0, y)), 2x)) ~ 10.0,
         ]
         r = xy_residual(eq)
         @test r ≈ zeros(size(r)) atol = 1.0e-7
     end
-    # Differentiating along a variable that only occurs in fixed literal slots would be
-    # a θ-independent residual.
-    for eq in [Dx(u(0.0, 2y)) ~ 0.0, Dx(u(u(0.0, y), 2y)) ~ 0.0]
-        @test_throws ArgumentError xy_residual(eq)
+    # A derivative along a variable that occurs only in a literal slot of a mixed call is
+    # the boundary derivative of that slot, as for a plain call: Dx(u(0, 2y)) = ∂u/∂a = 3.
+    for eq in [
+            Dx(u(0.0, 2y)) ~ 3.0,
+            Dx(u(u(0.0, y), 2y)) ~ 9.0,
+            Dx(u(0.0, 2y)) + u(x, y) ~ 3 + 3x + 5y,
+        ]
+        r = xy_residual(eq)
+        @test r ≈ zeros(size(r)) atol = 1.0e-7
     end
-    # Next to a θ-dependent term the vacuous derivative is zero.
-    r = xy_residual(Dx(u(0.0, 2y)) + u(x, y) ~ 3x + 5y)
-    @test r ≈ zeros(size(r)) atol = 1.0e-8
 
     @named reflected = PDESystem(
         [u(1 - x) ~ u(x)], [u(0.0) ~ 0.0], domains, [x], [u(x)]

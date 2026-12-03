@@ -213,6 +213,30 @@ end
     end
 end
 
+@testset "a derivative at a pinned literal next to an integral of the same scaled call" begin
+    # Exact network u(a, b) = 0.7a + 1.1b + 0.3. Only `x` and `y` are declared: the domain
+    # of the auxiliary argument `2y` is synthesized for the discretization only. The
+    # derivative translates the literal slot like a plain call, `Dx(u(0, 2y)) = ∂u/∂a = 0.7`,
+    # and the integral of the τ-independent integrand over [0, 1] is `u(0, 2y) = 2.2y + 0.3`.
+    @parameters x y τ
+    @variables u(..)
+    Dx = Differential(x)
+    I = Integral(τ in DomainSets.ClosedInterval(0.0, 1.0))
+    domains = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    sys = PDESystem(
+        [Dx(u(0.0, 2y)) ~ 0.7, I(u(0.0, 2y)) ~ 2.2y + 0.3], [u(0.0, 0.0) ~ 0.3],
+        domains, [x, y], [u(x, y)]; name = :sys
+    )
+    disc = PhysicsInformedNN(
+        Chain(Dense(2, 1)), GridTraining(0.25); init_params = [0.7, 1.1, 0.3]
+    )
+    prob = discretize(sys, disc)
+    blocks = pinn_metadata(prob).blocks
+    # Float64 error of the default central difference, eps^(2/3) ≈ 4e-11.
+    @test maximum(abs, getu(prob, blocks[1].residual)(prob)) < 1.0e-8
+    @test maximum(abs, getu(prob, blocks[2].residual)(prob)) < 1.0e-12
+end
+
 @testset "gradients flow through quadrature terms" begin
     @parameters t tau
     @variables x(..)
@@ -234,9 +258,9 @@ end
     @test Zygote.gradient(θ -> prob.f(θ, prob.p), prob.u0)[1] isa AbstractVector
 end
 
-@testset "a parameter in an integral bound keeps a vacuous derivative's equation" begin
-    # Exact network u(s, t) = 3s + 5t; `Dx(u(y, 2y))` is zero, and the bound makes the
-    # residual depend on the estimated `a`: ∫_0^{ax} τ dτ = a²x²/2.
+@testset "a parameter in an integral bound stays live next to a derivative independent of x" begin
+    # Exact network u(s, t) = 3s + 5t; `Dx(u(y, 2y))` is zero (no argument depends on x), and
+    # the bound makes the residual depend on the estimated `a`: ∫_0^{ax} τ dτ = a²x²/2.
     @parameters x y τ σ a = 2.0
     @variables u(..)
     Dx = Differential(x)
