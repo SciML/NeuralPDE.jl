@@ -122,6 +122,10 @@ function (::RNGStateLayer)(x, ps, st)
     return ps.weight * x .+ (st.offset + rand(st.rng, Float64)), st
 end
 
+pack_with_nothing(x) = (x, nothing)
+pack_named(x) = (; data = x, mode = :inference)
+unpack_named(packed) = packed.data
+
 function fixed_state_default_gradient(prob)
     gradient = Ref{Vector{eltype(prob.u0)}}()
     solve(
@@ -571,6 +575,40 @@ end
         @test phi(X) == field
         @test prob.f(prob.u0, prob.p) == loss
         @test !(model.st.layer_1.rng isa Random.TaskLocalRNG)
+    end
+
+    adapters = (
+        "tuple with nothing" => (pack_with_nothing, first),
+        "named tuple" => (pack_named, unpack_named),
+    )
+    @testset "intermediate metadata between layers: $name" for (name, (pack, unpack)) in adapters,
+            derivative in (FiniteDifferenceDerivative(), EnzymeForwardDerivative())
+        Ds = Differential(s)
+        @named periodic_system = PDESystem(
+            [Ds(v(s)) ~ cos(s)], [v(0.0) ~ 0.0], [s ∈ Interval(0.0, 2π)], [s], [v(s)]
+        )
+        chain = Chain(
+            PeriodicEmbedding([1], [2π]), WrappedFunction(pack), WrappedFunction(unpack),
+            Dense(2, 1)
+        )
+        prob = discretize(
+            periodic_system,
+            PhysicsInformedNN(chain, GridTraining(0.25); rng = Xoshiro(77), derivative)
+        )
+        net = only(pinn_metadata(prob).networks)
+        model = ModelingToolkitNeuralNets.get_network(getdefault(net.NN))
+        frequencies = model.st.layer_1.k
+        initial_frequencies = copy(frequencies)
+        ps, st = LuxCore.setup(Xoshiro(77), chain)
+        X = [0.1 0.7 0.4 0.7]
+        expected = first(chain(X, ComponentArray{Float64}(ps), LuxCore.testmode(st)))
+        phi = NeuralPDE.trial_function(net, prob.u0)
+        @test phi(X) ≈ expected
+        @test hcat((phi(X[:, i:i]) for i in axes(X, 2))...) ≈ expected
+        @test fixed_state_default_gradient(prob) ≈
+            ForwardDiff.gradient(w -> prob.f(w, prob.p), prob.u0) rtol = 1.0e-6
+        @test phi(X) ≈ expected
+        @test frequencies == initial_frequencies
     end
 
     @testset "captured-data loss for multi-network parameter estimation" begin

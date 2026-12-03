@@ -288,8 +288,10 @@ LuxCore.initialstates(::AbstractRNG, ::FixedStateLayer) = NamedTuple()
 # Evaluate containers without merging the updated sublayer states into the output.
 (l::FixedStateLayer)(x, ps, st) = (_stateless_apply(l.layer, x, ps, fresh_state(l)), st)
 
-_copy_layer_input(x) = copy(x)
+_copy_layer_input(x::AbstractArray) = copy(x)
 _copy_layer_input(x::Union{Tuple, NamedTuple}) = map(_copy_layer_input, x)
+# Layers may pass immutable metadata (`nothing`, symbols, numbers) between each other.
+_copy_layer_input(x) = x
 _stateless_apply(layer, x, ps, st) = first(LuxCore.apply(layer, _copy_layer_input(x), ps, st))
 function _stateless_apply(layer::Chain, x, ps, st)
     return _chain_stateless_apply(layer, x, ps, st)
