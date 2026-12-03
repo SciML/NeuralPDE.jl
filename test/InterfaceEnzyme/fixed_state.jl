@@ -156,6 +156,31 @@ end
         @test phi(X) == X .+ (stateful ? 2.0 : 0.0)
     end
 
+    @testset "shared initialization and collocation RNG" begin
+        @variables z(..)
+        @named system = PDESystem(
+            [v(s) ~ s, z(s) ~ s], [v(0.0) ~ 0.0, z(0.0) ~ 0.0],
+            [s ∈ Interval(0.0, 1.0)], [s], [v(s), z(s)]
+        )
+        chains = [Chain(DrawInitLayer{true}()) for _ in 1:2]
+        prob = discretize(
+            system, PhysicsInformedNN(chains, StochasticTraining(4); rng = Xoshiro(5))
+        )
+        md = pinn_metadata(prob)
+        ref_rng = Xoshiro(5)
+        (ps1, st1), (ps2, st2) = [LuxCore.setup(ref_rng, chain) for chain in chains]
+        models = [ModelingToolkitNeuralNets.get_network(getdefault(net.NN)) for net in md.networks]
+        @test prob.u0 == [ps1.layer_1.weight, ps2.layer_1.weight]
+        @test (models[1].st, models[2].st) == (st1, st2)
+        @test models[1].st != models[2].st
+        @test prob.u0[2] != models[1].st.layer_1.offset
+        for block in md.blocks[1:2]
+            xs = getp(prob, block.xs)(prob)
+            @test xs == rand(ref_rng, Float64, 1, 4)
+            @test all(model -> model.st.layer_1.offset ∉ xs, models)
+        end
+    end
+
     @testset "inference field batching: $layer" for layer in (Dropout(0.5), BatchNorm(8))
         chain = Chain(; input = Dense(1, 8, tanh), training = layer, output = Dense(8, 1))
         prob = discretize(

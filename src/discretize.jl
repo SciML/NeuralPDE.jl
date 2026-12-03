@@ -446,8 +446,7 @@ end
 # State initialization follows the parameter draws and uses the parameter eltype to avoid
 # mixed precisions in layer evaluation.
 function with_fixed_state(chain, rng, ::Type{T}) where {T}
-    r = applicable(copy, rng) ? copy(rng) : rng
-    st = LuxCore.initialstates(r, chain)
+    st = LuxCore.initialstates(rng, chain)
     isequal(st, _stateless_state(chain)) && return chain
     st = normalize_state(T, st)
     plan, uniq = _state_plan(st)
