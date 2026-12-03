@@ -2,11 +2,12 @@ module NeuralPDEReactantExt
 
 using Enzyme: Enzyme, Const, Duplicated, Forward
 using NeuralPDE: NeuralPDE, ODEPhi, cdev
-using Reactant: Reactant, @allowscalar, @trace
+using Reactant: @allowscalar, @trace
 
-# All-ones forward JVP of the batched trial solution: column i is u'(tᵢ) when column i of
-# phi(ts) depends only on tᵢ (see the `autodiff` keyword of NNODE).
-function NeuralPDE.ode_dfdx(phi::ODEPhi, ts::Reactant.AnyTracedRVector, θ, autodiff::Bool)
+# Time derivative on the whole grid. autodiff = true: one forward JVP of the batched trial
+# solution with an all-ones tangent; column i is u'(tᵢ) when column i of phi(ts) depends only on
+# tᵢ (see the `autodiff` keyword of NNODE). autodiff = false: NNODE's forward difference.
+function reactant_dudt(phi::ODEPhi, ts, θ, autodiff::Bool)
     if autodiff
         return only(
             Enzyme.autodiff(
@@ -19,10 +20,14 @@ function NeuralPDE.ode_dfdx(phi::ODEPhi, ts::Reactant.AnyTracedRVector, θ, auto
     return (phi(cdev, ts .+ ϵ, θ) .- phi(cdev, ts, θ)) ./ ϵ
 end
 
-# A traced loop keeps one copy of `f` in the compiled program instead of one per grid point.
-function NeuralPDE.reactant_pointwise_loss(phi::ODEPhi, f, autodiff::Bool, ts, θ, p)
+function NeuralPDE.reactant_loss(phi::ODEPhi, f, autodiff::Bool, ts, θ, p, batched::Bool)
     out = phi(cdev, ts, θ)
-    du = NeuralPDE.ode_dfdx(phi, ts, θ, autodiff)
+    du = reactant_dudt(phi, ts, θ, autodiff)
+    if batched
+        fs = f(phi.u0 isa Number ? vec(out) : out, p, ts)
+        return sum(abs2, vec(fs) .- vec(du)) / length(ts)
+    end
+    # A traced loop keeps one copy of `f` in the compiled program instead of one per grid point.
     acc = abs2(zero(eltype(out)))
     if phi.u0 isa Number
         @trace for i in 1:length(ts)
