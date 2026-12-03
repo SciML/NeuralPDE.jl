@@ -26,7 +26,7 @@ sol = solve(
         println(Base.get_extension(NeuralPDE, :NeuralPDEReactantExt) === nothing)
         println(haskey(Base.loaded_modules, reactant))
         $DEFAULT_SOLVE
-        println(repr(collect(Float64, sol.original.u)))
+        println(repr(collect(Float64, getdata(sol.original.u))))
         """
     )
     no_ext, reactant_loaded, θ_clean = split(out, '\n')[(end - 2):end]
@@ -65,5 +65,5 @@ end
 
 @testset "T2a: loading OptimizationReactant does not change the default NNODE" begin
     sol = include_string(@__MODULE__, DEFAULT_SOLVE)
-    @test collect(Float64, sol.original.u) ≈ θ_DEFAULT_CLEAN rtol = 1.0e-12
+    @test collect(Float64, getdata(sol.original.u)) ≈ θ_DEFAULT_CLEAN rtol = 1.0e-12
 end

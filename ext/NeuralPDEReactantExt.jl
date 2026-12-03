@@ -23,9 +23,22 @@ end
 function NeuralPDE.reactant_loss(phi::ODEPhi, f, autodiff::Bool, ts, θ, p, batched::Bool)
     out = phi(cdev, ts, θ)
     du = reactant_dudt(phi, ts, θ, autodiff)
-    if batched
-        fs = f(phi.u0 isa Number ? vec(out) : out, p, ts)
-        return sum(abs2, vec(fs) .- vec(du)) / length(ts)
+    # Same shape contract as the BatchedRHS inner_loss methods of NeuralPDE.
+    if batched && phi.u0 isa Number
+        fs = vec(f(vec(out), p, ts))
+        dv = vec(du)
+        length(fs) == length(dv) || throw(
+            DimensionMismatch(
+                "Batched scalar RHS returned $(length(fs)) values; expected $(length(dv))."
+            )
+        )
+        return sum(abs2, fs .- dv) / length(ts)
+    elseif batched
+        fs = f(out, p, ts)
+        size(fs) == size(du) || throw(
+            DimensionMismatch("Batched RHS returned size $(size(fs)); expected $(size(du)).")
+        )
+        return sum(abs2, fs .- du) / length(ts)
     end
     # A traced loop keeps one copy of `f` in the compiled program instead of one per grid point.
     acc = abs2(zero(eltype(out)))

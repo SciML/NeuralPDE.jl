@@ -83,6 +83,16 @@ end
     @test_throws ArgumentError try_solve(grid_alg(); tstops = [0.5])
     @test_throws ArgumentError try_solve(grid_alg(); prob = ODEProblem(nr_fS, NR_u0S, (0.0, 1.0 + 0im), NR_pS))
 
+    # A batched RHS of the wrong shape is rejected as on the BatchedRHS path, not silently reshaped.
+    chain2 = nr_chain(2)
+    bad = NNODE(
+        chain2, Adam(0.01), nr_params(chain2, Float64);
+        strategy = GridTraining(NR_DX), ode_batch_eval = true, adtype = AutoReactant()
+    )
+    @test_throws DimensionMismatch try_solve(
+        bad; prob = ODEProblem((u, p, t) -> vec(nr_fVb(u, p, t)), NR_u0V, NR_TSPAN, NR_pV)
+    )
+
     legacy = NNODE(chain, Adam(0.01), ps; strategy = GridTraining(NR_DX), autodiff = true)
     @test_throws ArgumentError try_solve(legacy)
 end
