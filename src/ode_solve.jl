@@ -486,6 +486,15 @@ end
 SciMLBase.interp_summary(::NNODEInterpolation) = "Trained neural network interpolation"
 SciMLBase.allowscomplex(::NNODE) = true
 
+# `solve` merges an empty `CallbackSet` into the `__solve` keyword arguments; anything
+# else cannot be honored because these solvers train a network instead of integrating.
+function check_no_integrator_callback(callback, solver::String)
+    callback === nothing && return nothing
+    callback isa SciMLBase.CallbackSet && isempty(callback.continuous_callbacks) &&
+        isempty(callback.discrete_callbacks) && return nothing
+    return error("$solver does not support DiffEq callbacks")
+end
+
 function SciMLBase.__solve(
         prob::SciMLBase.AbstractODEProblem,
         alg::NNODE,
@@ -499,8 +508,10 @@ function SciMLBase.__solve(
         verbose = false,
         saveat = nothing,
         maxiters = nothing,
-        tstops = nothing
+        tstops = nothing,
+        callback = nothing
     )
+    check_no_integrator_callback(callback, "NNODE")
     (; u0, tspan, f, p) = prob
     t0 = tspan[1]
     # add estim_collocate, dataset (or nothing) in NNODE
@@ -515,6 +526,15 @@ function SciMLBase.__solve(
         error("QuadratureTraining cannot be used with complex parameters. Use other strategies.")
 
     init_params = if alg.param_estim
+        if p isa Tuple
+            throw(
+                ArgumentError(
+                    "NNODE received tuple parameters for parameter estimation. " *
+                        "Pass a numeric vector such as [a, b] as the ODEProblem parameters."
+                )
+            )
+        end
+
         ComponentArray(; depvar = init_params, p)
     else
         ComponentArray(; depvar = init_params)
@@ -590,7 +610,7 @@ function SciMLBase.__solve(
     optf = OptimizationFunction(total_loss, opt_algo)
 
     plen = maxiters === nothing ? 6 : ndigits(maxiters)
-    callback = function (p, l)
+    progress_callback = function (p, l)
         if verbose
             if maxiters === nothing
                 @printf("[NNODE]\tIter: [%*d]\tLoss: %g\n", plen, p.iter, l)
@@ -602,7 +622,7 @@ function SciMLBase.__solve(
     end
 
     optprob = OptimizationProblem(optf, init_params)
-    res = solve(optprob, opt; callback, maxiters, alg.kwargs...)
+    res = solve(optprob, opt; callback = progress_callback, maxiters, alg.kwargs...)
 
     #solutions at timepoints
     if saveat isa Number
