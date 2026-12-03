@@ -1,5 +1,5 @@
 include(joinpath(@__DIR__, "..", "helpers", "pinn_setup.jl"))
-using ModelingToolkitBase: getdefault
+using ModelingToolkitBase: get_domain, get_ps, getdefault
 using SymbolicIndexingInterface: getu, getp
 using Zygote, ForwardDiff, Enzyme, LinearAlgebra, Statistics, ADTypes, ComponentArrays
 
@@ -379,4 +379,59 @@ end
     pdisc = PhysicsInformedNN(chain, GridTraining(0.25); init_params = init, rng = Xoshiro(6))
     pprob = discretize(plain, pdisc)
     @test !occursin("nn_vcat", string(pinn_metadata(pprob).blocks[1].residual))
+end
+
+@testset "discretization leaves the caller's domains untouched" begin
+    @parameters x y τ
+    @variables u(..)
+    Dx = Differential(x)
+    I = Integral(τ in DomainSets.ClosedInterval(0.0, 1.0))
+    # Exact network u(a, b) = 3a + 5b.
+    chain = Chain(Dense(2, 1))
+    init = [3.0, 5.0, 0.0]
+    disc = PhysicsInformedNN(chain, GridTraining(0.25); init_params = init, rng = Xoshiro(11))
+    residual(prob) = getu(prob, pinn_metadata(prob).blocks[1].residual)(prob)
+
+    # `2x` and the integration variable `τ` are synthesized for the discretization only.
+    @testset "$label" for (label, eqs) in [
+            ("shifted-literal derivative", [Dx(u(0.0, 2x)) ~ 13.0]),
+            ("integral over a scaled call", [I(u(0.0, 2y)) ~ 10y]),
+        ]
+        domains = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+        saved = copy(domains)
+        @named sys = PDESystem(eqs, [u(0.0, 0.0) ~ 0.0], domains, [x, y], [u(x, y)])
+        for _ in 1:2
+            prob = discretize(sys, disc)
+            @test isequal(domains, saved)
+            @test isequal(get_domain(sys), saved)
+            r = residual(prob)
+            @test r ≈ zeros(size(r)) atol = 1.0e-7
+        end
+        # The discretization-local system keeps the name and parameters, and only gains
+        # the synthesized entries.
+        local_sys = pinn_metadata(discretize(sys, disc)).pdesys
+        @test getfield(local_sys, :name) === getfield(sys, :name)
+        @test isequal(get_ps(local_sys), get_ps(sys))
+        @test length(get_domain(local_sys)) > length(saved)
+    end
+
+    # A declared collocation axis without a domain is reported, not synthesized, and the
+    # failed call leaves the caller's domain vector alone.
+    domains = [x ∈ Interval(0.0, 1.0)]
+    saved = copy(domains)
+    @named missing_axis = PDESystem(
+        [Dx(u(x, y)) ~ 3.0], [u(0.0, y) ~ 0.0], domains, [x, y], [u(x, y)]
+    )
+    for _ in 1:2
+        err = try
+            discretize(missing_axis, disc)
+            nothing
+        catch e
+            e
+        end
+        @test err isa ErrorException
+        @test occursin("Could not find domain for variable y", sprint(showerror, err))
+        @test isequal(domains, saved)
+        @test isequal(get_domain(missing_axis), saved)
+    end
 end

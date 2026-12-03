@@ -223,6 +223,7 @@ end
     Dx = Differential(x)
     I = Integral(τ in DomainSets.ClosedInterval(0.0, 1.0))
     domains = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    saved = copy(domains)
     sys = PDESystem(
         [Dx(u(0.0, 2y)) ~ 0.7, I(u(0.0, 2y)) ~ 2.2y + 0.3], [u(0.0, 0.0) ~ 0.3],
         domains, [x, y], [u(x, y)]; name = :sys
@@ -235,6 +236,7 @@ end
     # Float64 error of the default central difference, eps^(2/3) ≈ 4e-11.
     @test maximum(abs, getu(prob, blocks[1].residual)(prob)) < 1.0e-8
     @test maximum(abs, getu(prob, blocks[2].residual)(prob)) < 1.0e-12
+    @test isequal(domains, saved)
 end
 
 @testset "gradients flow through quadrature terms" begin
