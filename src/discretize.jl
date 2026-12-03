@@ -331,7 +331,9 @@ function _stateless_apply(layer::BranchLayer, x, ps, st)
 end
 
 function _stateless_apply(layer::Maxout, x, ps, st)
-    return _branch_stateless_apply(layer.layers, Base.BroadcastFunction(max), x, ps, st, Val(false))
+    return _branch_stateless_apply(
+        layer.layers, Base.Broadcast.BroadcastFunction(max), x, ps, st, Val(false)
+    )
 end
 
 @generated function _branch_stateless_apply(
