@@ -263,11 +263,12 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
   (`training = Val(false)`) at the state that `LuxCore.setup(rng, chain)` returns, with
   floating-point arrays converted to the parameter eltype. Dropout is disabled and
   BatchNorm uses its initial running statistics. Every evaluation copies arrays, `Ref`
-  values, and random number generators in nested tuples and named tuples. Views and
-  element references share their backing array's copy. Other state leaves must be
-  immutable metadata. Fixed Lux state is copied on its setup device. When collocation
-  points move to a device, layer inference must accept the setup-device state with
-  those inputs.
+  values, and random number generators in nested tuples and named tuples. A
+  `Random.default_rng()` stored in the state is fixed at its stream position when
+  setup returned. Views and element references share their backing array's copy. Other
+  state leaves must be immutable metadata. Fixed Lux state is copied on its setup device.
+  When collocation points move to a device, layer inference must accept the setup-device
+  state with those inputs.
 * `strategy`: the [`AbstractTrainingStrategy`](@ref) that chooses the collocation points
   and the reduction of the pointwise residuals.
 

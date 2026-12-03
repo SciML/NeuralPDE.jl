@@ -111,6 +111,17 @@ function (::EmptyCacheLayer)(x, ps, st)
     return ps.weight * x, st
 end
 
+# Setup draws a state value, then stores a replica of the setup RNG (the live task-local
+# handle for `Random.default_rng()`). Every evaluation draws from the stored RNG.
+struct RNGStateLayer <: LuxCore.AbstractLuxLayer end
+LuxCore.initialparameters(::AbstractRNG, ::RNGStateLayer) = (; weight = fill(0.8, 1, 1))
+function LuxCore.initialstates(rng::AbstractRNG, ::RNGStateLayer)
+    return (; offset = rand(rng, Float64), rng = LuxCore.replicate(rng))
+end
+function (::RNGStateLayer)(x, ps, st)
+    return ps.weight * x .+ (st.offset + rand(st.rng, Float64)), st
+end
+
 function fixed_state_default_gradient(prob)
     gradient = Ref{Vector{eltype(prob.u0)}}()
     solve(
@@ -497,6 +508,69 @@ end
             @test phi(X) ≈ expected
             @test frequencies == initial_frequencies
         end
+    end
+
+    @testset "default-RNG state is a fixed snapshot" begin
+        @variables z(..)
+        @named system = PDESystem(
+            [v(s) ~ s, z(s) ~ s], [v(0.0) ~ 0.0, z(0.0) ~ 0.0],
+            [s ∈ Interval(0.0, 1.0)], [s], [v(s), z(s)]
+        )
+        chains = [Chain(RNGStateLayer()) for _ in 1:2]
+        seed = 31
+        Random.seed!(seed)
+        prob = discretize(system, PhysicsInformedNN(chains, StochasticTraining(4)))
+        md = pinn_metadata(prob)
+        models = [ModelingToolkitNeuralNets.get_network(getdefault(net.NN)) for net in md.networks]
+        stored = [model.st.layer_1 for model in models]
+
+        # Setup draws from the supplied RNG sequentially. Each stored RNG is the stream
+        # position at which its own setup returned, and collocation sampling follows both.
+        Random.seed!(seed)
+        rng = Random.default_rng()
+        setups = map(chains) do chain
+            _, st = LuxCore.setup(rng, chain)
+            (; offset = st.layer_1.offset, rng = copy(rng))
+        end
+        @test setups[1].rng != setups[2].rng
+        @test [st.offset for st in stored] == [st.offset for st in setups]
+        @test [st.rng for st in stored] == [st.rng for st in setups]
+        @test !any(st -> st.rng isa Random.TaskLocalRNG, stored)
+        for block in md.blocks[1:2]
+            @test getp(prob, block.xs)(prob) == rand(rng, Float64, 1, 4)
+        end
+
+        X = [0.1 0.7 0.4 0.7]
+        phis = [NeuralPDE.trial_function(net, prob.u0) for net in md.networks]
+        expected = [
+            0.8 .* X .+ (st.offset + rand(copy(st.rng), Float64)) for st in setups
+        ]
+        @test [phi(X) for phi in phis] ≈ expected
+        fields = [phi(X) for phi in phis]
+        loss = prob.f(prob.u0, prob.p)
+        gradient = ForwardDiff.gradient(w -> prob.f(w, prob.p), prob.u0)
+        rand(Random.default_rng(), 8)
+        @test [phi(X) for phi in phis] == fields
+        @test prob.f(prob.u0, prob.p) == loss
+        @test ForwardDiff.gradient(w -> prob.f(w, prob.p), prob.u0) == gradient
+        @test [st.rng for st in stored] == [st.rng for st in setups]
+    end
+
+    @testset "default-RNG hidden state of RNNCell" begin
+        init_state(rng, dims...) = randn(rng, Float32, dims...)
+        chain = Chain(RNNCell(1 => 1, identity; init_state), WrappedFunction(first))
+        Random.seed!(2024)
+        prob = discretize(field_system, PhysicsInformedNN(chain, GridTraining(0.25)))
+        net = only(pinn_metadata(prob).networks)
+        model = ModelingToolkitNeuralNets.get_network(getdefault(net.NN))
+        phi = NeuralPDE.trial_function(net, prob.u0)
+        X = [0.25;;]
+        field = phi(X)
+        loss = prob.f(prob.u0, prob.p)
+        rand(Random.default_rng(), 8)
+        @test phi(X) == field
+        @test prob.f(prob.u0, prob.p) == loss
+        @test !(model.st.layer_1.rng isa Random.TaskLocalRNG)
     end
 
     @testset "captured-data loss for multi-network parameter estimation" begin

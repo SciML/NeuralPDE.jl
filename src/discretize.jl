@@ -467,6 +467,11 @@ function normalize_state(::Type{T}, x::NamedTuple{names}, seen) where {T, names}
     return NamedTuple{names}(normalized)
 end
 normalize_state(::Type{T}, x::Tuple, seen) where {T} = map(v -> normalize_state(T, v, seen), x)
+# A `TaskLocalRNG` is a handle to the caller's live default RNG. Fix the stream position at
+# which setup returned, as an independent generator shared by every alias in the state.
+function normalize_state(::Type, x::Random.TaskLocalRNG, seen)
+    return get!(() -> copy(x), seen, x)
+end
 normalize_state(::Type, x, seen) = x
 function _normalize_state(::Type{T}, x::AbstractArray, seen) where {T}
     eltype(x) <: AbstractFloat && return convert(AbstractArray{T}, x)
