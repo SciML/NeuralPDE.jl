@@ -583,9 +583,12 @@ end
         X = [0.25;;]
         field = phi(X)
         loss = prob.f(prob.u0, prob.p)
+        gradient = fixed_state_default_gradient(prob)
+        @test gradient ≈ ForwardDiff.gradient(w -> prob.f(w, prob.p), prob.u0)
         rand(Random.default_rng(), 8)
         @test phi(X) == field
         @test prob.f(prob.u0, prob.p) == loss
+        @test fixed_state_default_gradient(prob) == gradient
         @test !(model.st.layer_1.rng isa Random.TaskLocalRNG)
     end
 
@@ -605,8 +608,11 @@ end
         phi = NeuralPDE.trial_function(net, prob.u0)
         X = [0.1 0.7 0.4 0.7]
         @test phi(X) ≈ 0.8 .* X .+ (draws[1] - draws[2])
+        gradient = fixed_state_default_gradient(prob)
+        @test gradient ≈ ForwardDiff.gradient(w -> prob.f(w, prob.p), prob.u0)
         rand(Random.default_rng(), 8)
         @test phi(X) ≈ 0.8 .* X .+ (draws[1] - draws[2])
+        @test fixed_state_default_gradient(prob) == gradient
         @test stored.primary == snapshot
     end
 
