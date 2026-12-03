@@ -39,10 +39,9 @@ end
 abstract type NeuralPDEAlgorithm <: SciMLBase.AbstractODEAlgorithm end
 
 """
-    NNODE(chain, opt, init_params = nothing; strategy = nothing, adtype = nothing,
-        autodiff = adtype isa AutoReactant, batch = true, ode_batch_eval = false,
-        param_estim = false, additional_loss = nothing, dataset = [], estim_collocate = false,
-        kwargs...)
+    NNODE(chain, opt, init_params = nothing; strategy = nothing, autodiff = false,
+        batch = true, ode_batch_eval = false, param_estim = false, additional_loss = nothing,
+        dataset = [], estim_collocate = false, kwargs...)
 
 Algorithm for solving ordinary differential equations using a neural network. This is a
 specialization of the physics-informed neural network which is used as a solver for a
@@ -72,22 +71,10 @@ standard `ODEProblem`.
              The dataset is used to compute a L2 loss against the data and also for the Data Quadrature loss function.
              For multiple dependant variables, there will be multiple vectors with the last two vectors in dataset still being for `t`, `W`.
              Is empty by default assuming a forward problem is being solved.
-* `adtype`: The AD backend for the gradient of the loss with respect to the network
-            parameters. `nothing` (default) uses `AutoForwardDiff()` for `QuadratureTraining`
-            and `AutoZygote()` otherwise. `AutoReactant()` (requires `using OptimizationReactant`)
-            compiles the loss and its gradient with Reactant; it supports forward problems with
-            `GridTraining` and `batch = true` only.
-* `autodiff`: The switch between automatic and numerical differentiation for the derivative
-              with respect to time in the loss function. Defaults to `true` with
-              `adtype = AutoReactant()`: the derivative at all grid points is then one
-              forward-mode JVP of the batched trial solution with an all-ones tangent, which
-              equals the pointwise derivatives when each output column depends only on its own
-              time point, `phi([t₁, …, tₙ])[:, i] == phi(tᵢ)` (not the case for layers that mix
-              the batch, such as batch normalization in training mode). Otherwise defaults to
-              `false` (forward differences). On GPUs Reactant may run Float32 matrix products
-              in reduced precision (TF32); wrapping `solve` in
-              `Reactant.with_config(; dot_general_precision = Reactant.PrecisionConfig.HIGHEST)`
-              restores full Float32 precision.
+* `autodiff`: The switch between automatic and numerical differentiation for
+              the PDE operators. The reverse mode of the loss function is always
+              automatic differentiation (via Zygote), this is only for the derivative
+              in the loss function (the derivative with respect to time).
 * `batch`: The batch size for the loss computation. Defaults to `true`, means the neural
            network is applied at a row vector of values `t` simultaneously, i.e. it's the
            batch size for the neural network evaluations. This requires a neural network
@@ -150,7 +137,6 @@ Networks 9, no. 5 (1998): 987-1000.
     batch
     ode_batch_eval::Bool
     strategy <: Union{Nothing, AbstractTrainingStrategy}
-    adtype
     param_estim
     additional_loss <: Union{Nothing, Function}
     dataset <: Union{Vector, Vector{<:Vector{<:AbstractFloat}}}
@@ -159,15 +145,14 @@ Networks 9, no. 5 (1998): 987-1000.
 end
 
 function NNODE(
-        chain, opt, init_params = nothing; strategy = nothing, adtype = nothing,
-        autodiff = adtype isa AutoReactant, batch = true, ode_batch_eval = false,
-        param_estim = false, additional_loss = nothing, dataset = [], estim_collocate = false,
-        kwargs...
+        chain, opt, init_params = nothing; strategy = nothing, autodiff = false,
+        batch = true, ode_batch_eval = false, param_estim = false, additional_loss = nothing,
+        dataset = [], estim_collocate = false, kwargs...
     )
     chain isa AbstractLuxLayer || (chain = FromFluxAdaptor()(chain))
     return NNODE(
         chain, opt, init_params, autodiff, batch, ode_batch_eval,
-        strategy, adtype, param_estim, additional_loss, dataset, estim_collocate, kwargs
+        strategy, param_estim, additional_loss, dataset, estim_collocate, kwargs
     )
 end
 
@@ -249,9 +234,10 @@ function inner_loss end
 
 function inner_loss(
         phi::ODEPhi{<:Number}, f::AbstractBatchedRHS, autodiff::Bool,
-        ts::AbstractVector, θ, p, param_estim::Bool, dev = safe_get_device(θ)
+        ts::AbstractVector, θ, p, param_estim::Bool
     )
     p_ = param_estim ? θ.p : p
+    dev = safe_get_device(θ)
 
     out_matrix = phi(dev, ts, θ)
     out = vec(out_matrix)
@@ -277,9 +263,10 @@ end
 
 function inner_loss(
         phi::ODEPhi, f::AbstractBatchedRHS, autodiff::Bool,
-        ts::AbstractVector, θ, p, param_estim::Bool, dev = safe_get_device(θ)
+        ts::AbstractVector, θ, p, param_estim::Bool
     )
     p_ = param_estim ? θ.p : p
+    dev = safe_get_device(θ)
 
     out = phi(dev, ts, θ)
     fs = f(out, p_, ts)
@@ -348,24 +335,9 @@ function generate_loss(
     return loss
 end
 
-"""
-    reactant_pointwise_loss(phi, f, autodiff, ts, θ, p)
-
-Residual loss of a pointwise right-hand side `f(u, p, t)` on a traced grid `ts`. Implemented in
-`NeuralPDEReactantExt`.
-"""
-function reactant_pointwise_loss end
-
 function generate_loss(
-        strategy::GridTraining, phi, f, autodiff::Bool, tspan, p, batch, ode_batch_eval,
-        param_estim::Bool; adtype = nothing
+        strategy::GridTraining, phi, f, autodiff::Bool, tspan, p, batch, ode_batch_eval, param_estim::Bool
     )
-    # With AutoReactant the grid is the optimization parameter, a traced input of the compiled loss.
-    if adtype isa AutoReactant
-        ode_batch_eval &&
-            return (θ, ts) -> inner_loss(phi, BatchedRHS(f), autodiff, ts, θ, p, false, cdev)
-        return (θ, ts) -> reactant_pointwise_loss(phi, f, autodiff, ts, θ, p)
-    end
     ts = collect(tspan[1]:(strategy.dx):tspan[2])
     autodiff && throw(ArgumentError("autodiff not supported for GridTraining."))
     if batch
@@ -516,25 +488,6 @@ SciMLBase.allowscomplex(::NNODE) = true
 
 # `solve` merges an empty `CallbackSet` into the `__solve` keyword arguments; anything
 # else cannot be honored because these solvers train a network instead of integrating.
-function check_reactant_scope(alg::NNODE, strategy, tspan, tstops)
-    unsupported = String[]
-    strategy isa GridTraining || push!(unsupported, "strategy $(nameof(typeof(strategy)))")
-    alg.batch === true || push!(unsupported, "batch = $(alg.batch)")
-    alg.param_estim && push!(unsupported, "param_estim = true")
-    isempty(alg.dataset) || push!(unsupported, "dataset")
-    alg.estim_collocate && push!(unsupported, "estim_collocate = true")
-    alg.additional_loss === nothing || push!(unsupported, "additional_loss")
-    tstops === nothing || push!(unsupported, "tstops")
-    any(t -> t isa Complex, tspan) && push!(unsupported, "complex tspan")
-    isempty(unsupported) && return nothing
-    throw(
-        ArgumentError(
-            "NNODE with adtype = AutoReactant() supports forward problems with GridTraining " *
-                "and batch = true; unsupported here: " * join(unsupported, ", ") * "."
-        )
-    )
-end
-
 function check_no_integrator_callback(callback, solver::String)
     callback === nothing && return nothing
     callback isa SciMLBase.CallbackSet && isempty(callback.continuous_callbacks) &&
@@ -603,16 +556,7 @@ function SciMLBase.__solve(
         alg.strategy
     end
 
-    reactant = alg.adtype isa AutoReactant
-    reactant && check_reactant_scope(alg, strategy, tspan, tstops)
-    inner_f = if reactant
-        generate_loss(
-            strategy, phi, f, autodiff, tspan, p, batch, ode_batch_eval, param_estim;
-            alg.adtype
-        )
-    else
-        generate_loss(strategy, phi, f, autodiff, tspan, p, batch, ode_batch_eval, param_estim)
-    end
+    inner_f = generate_loss(strategy, phi, f, autodiff, tspan, p, batch, ode_batch_eval, param_estim)
 
     if !isempty(dataset) &&
             (length(dataset) < 3 || !(dataset isa Vector{<:Vector{<:AbstractFloat}}))
@@ -630,8 +574,8 @@ function SciMLBase.__solve(
     L2loss2 = generate_L2loss2(f, autodiff, dataset, phi, n_output)
 
     # Creates OptimizationFunction Object from total_loss
-    function total_loss(θ, opt_p)
-        L2_loss = inner_f(θ, opt_p)
+    function total_loss(θ, _)
+        L2_loss = inner_f(θ, phi)
 
         if param_estim && estim_collocate
             L2_loss = L2_loss + L2lossData(θ, phi) + L2loss2(θ, phi)
@@ -662,7 +606,7 @@ function SciMLBase.__solve(
         return L2_loss
     end
 
-    opt_algo = something(alg.adtype, ifelse(strategy isa QuadratureTraining, AutoForwardDiff(), AutoZygote()))
+    opt_algo = ifelse(strategy isa QuadratureTraining, AutoForwardDiff(), AutoZygote())
     optf = OptimizationFunction(total_loss, opt_algo)
 
     plen = maxiters === nothing ? 6 : ndigits(maxiters)
@@ -677,11 +621,7 @@ function SciMLBase.__solve(
         return l < abstol
     end
 
-    optprob = if reactant
-        OptimizationProblem(optf, init_params, collect(tspan[1]:(strategy.dx):tspan[2]))
-    else
-        OptimizationProblem(optf, init_params)
-    end
+    optprob = OptimizationProblem(optf, init_params)
     res = solve(optprob, opt; callback = progress_callback, maxiters, alg.kwargs...)
 
     #solutions at timepoints

@@ -22,7 +22,8 @@ using ADTypes: AutoReactant
 Reactant.set_default_backend("gpu")
 
 function traced_dudt(phi, θ, ts)
-    g(θ, ts) = NeuralPDE.ode_dfdx(phi, ts, θ, true)
+    ext = Base.get_extension(NeuralPDE, :NeuralPDEReactantExt)
+    g(θ, ts) = ext.reactant_dudt(phi, ts, θ, true)
     return Array(Reactant.@jit g(Reactant.to_rarray(θ), Reactant.to_rarray(ts)))
 end
 

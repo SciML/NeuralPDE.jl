@@ -4,7 +4,8 @@ include(joinpath(@__DIR__, "..", "helpers", "nnode_reactant_fixtures.jl"))
 
 # du/dt on the traced path (all-ones forward JVP) against per-point ForwardDiff of an independent trial function.
 function traced_dudt(phi, θ, ts)
-    g(θ, ts) = NeuralPDE.ode_dfdx(phi, ts, θ, true)
+    ext = Base.get_extension(NeuralPDE, :NeuralPDEReactantExt)
+    g(θ, ts) = ext.reactant_dudt(phi, ts, θ, true)
     return Array(Reactant.@jit g(Reactant.to_rarray(θ), Reactant.to_rarray(ts)))
 end
 
