@@ -237,6 +237,41 @@ function assembled_target(prob, md, dataset_pde, dataset_bc, phystd, bcstd, l2st
     )
 end
 
+@testset "Integer scalar residual with dataset-point physics" begin
+    @parameters t
+    @variables u(..)
+    pde = Differential(t)(u(t)) ~ 1
+    bcs = [u(0.0) ~ 0.0]
+    domains = [t ∈ Interval(0.0, 1.0)]
+    @named batch = PDESystem([pde], bcs, domains, [t], [u(t)])
+    @named scalar = PDESystem([pde, 1 ~ 1], bcs, domains, [t], [u(t)])
+    data = [[0.25 0.25; 0.75 0.75]]
+    disc = BayesianPINN(
+        Lux.Chain(Lux.Dense(1, 1)), GridTraining(0.5);
+        dataset = (data, nothing), rng = Xoshiro(1)
+    )
+    σ = 0.4
+    phystd, bcstd, l2std = [0.3, σ], [0.5], [0.7]
+    samples, log_densities = sampled_log_densities(
+        scalar, disc; phystd, bcstd, l2std, saveats = [0.5]
+    )
+
+    function target(sys)
+        prob = SciMLBase.discretize(sys, disc.pinn)
+        return assembled_target(
+            prob, NeuralPDE.pinn_metadata(prob), data, nothing, phystd, bcstd, l2std;
+            D = nothing, phynewstd = Float64[]
+        )
+    end
+    batch_target, scalar_target = target(batch), target(scalar)
+    batch_density(θ) = LogDensityProblems.logdensity(batch_target, θ)
+    scalar_density(θ) = LogDensityProblems.logdensity(scalar_target, θ)
+    @test length(samples) == 12
+    @test log_densities ≈ batch_density.(samples) .+ 3 * logpdf(Normal(0, σ), 0)
+    θ = [0.7, -0.2]
+    @test ForwardDiff.gradient(scalar_density, θ) ≈ ForwardDiff.gradient(batch_density, θ)
+end
+
 @testset "Unobserved dependent variables are empty observation matrices" begin
     @parameters x
     @variables u(..) v(..)

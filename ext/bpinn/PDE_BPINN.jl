@@ -57,18 +57,11 @@ Gaussian likelihood of pointwise residuals `r ~ N(0, σ²)` for one residual bat
 """
 function residual_logpdf(r, σ::Real)
     rvec = vec(r)
-    if isempty(rvec)
-        # No terms to sum, and an empty batch need not have a numeric element type.
-        S = float(typeof(σ))
-        return _is_valid_std(σ) ? zero(S) : S(-Inf)
-    end
-    T = eltype(rvec)
-    n = length(rvec)
-    (any(!isfinite, rvec) || !_is_valid_std(σ)) && return T(-Inf)
-    return logpdf(
-        MvNormal(rvec, Diagonal(abs2.(T(σ) .* ones(T, n)))),
-        zeros(T, n)
-    )
+    S = float(typeof(σ))
+    (!_is_valid_std(σ) || any(!isfinite, rvec)) && return S(-Inf)
+    isempty(rvec) && return zero(S)
+    normal = Distributions.Normal(zero(σ), σ)
+    return sum(ri -> logpdf(normal, ri), rvec)
 end
 
 function residual_logpdf(r::Real, σ::Real)
@@ -201,10 +194,19 @@ coordinate duals nest inside the outer AdvancedHMC `ForwardDiff` seed on
 `θ`, so weight gradients of the derivative are exact for differentiable
 trial networks at any coordinate scale or offset.
 """
-function _batched_nth(eval_at, Xbatch, dims, n::Int)
-    n == 0 && return eval_at(Xbatch)
-    shifted = s -> _batched_nth(eval_at, _shift_coords(Xbatch, dims, s), dims, n - 1)
+_batched_nth(eval_at, Xbatch, dims, ::Val{0}) = eval_at(Xbatch)
+
+function _batched_nth(eval_at, Xbatch, dims, ::Val{N}) where {N}
+    shifted = s -> _batched_nth(eval_at, _shift_coords(Xbatch, dims, s), dims, Val(N - 1))
     return ForwardDiff.derivative(shifted, zero(eltype(Xbatch)))
+end
+
+_batched_point_derivatives(eval_at, Xbatch, ::Tuple{}) = eval_at(Xbatch)
+
+function _batched_point_derivatives(eval_at, Xbatch, dim_orders)
+    (dims, order), remaining... = dim_orders
+    inner = X -> _batched_point_derivatives(eval_at, X, remaining)
+    return _batched_nth(inner, Xbatch, dims, order)
 end
 
 _opname(op) = op isa Union{Symbol, SymbolicUtils.BasicSymbolic} ? Symbol(op) :
@@ -274,7 +276,7 @@ function _point_term_spec(term, X, setup)
             iv_index[unwrap(nets[ni].args[i])]
         end
     end
-    dim_orders = Tuple(findall(==(iv_index[iv]), directions) => ord for (iv, ord) in orders)
+    dim_orders = reverse(Tuple((findall(==(iv_index[iv]), directions), Val(ord)) for (iv, ord) in orders))
     return (; ni, coords, dim_orders)
 end
 
@@ -283,13 +285,7 @@ function _eval_point_term(spec, network_fns, nnθ, offsets)
     θi = nnθ[(offsets[ni] + 1):offsets[ni + 1]]
     Φ = network_fns[ni]
     f = X -> vec(Φ(X, θi))
-    for (dims, ord) in spec.dim_orders
-        f = let f_prev = f, dims = dims, ord = ord
-            X -> _batched_nth(f_prev, X, dims, ord)
-        end
-    end
-    T = eltype(nnθ)
-    return f(T.(spec.coords))
+    return _batched_point_derivatives(f, eltype(nnθ).(spec.coords), spec.dim_orders)
 end
 
 function _param_value(ics, p)
@@ -986,7 +982,8 @@ function NeuralPDE.ahmc_bayesian_pinn_pde(
     targetacceptancerate = Adaptorkwargs[:targetacceptancerate]
     function _run_chain(θ0)
         metric = Metric(nparameters)
-        hamiltonian = Hamiltonian(metric, ℓπ, ForwardDiff)
+        # Keep backend inference specific to ForwardDiff.
+        hamiltonian = Hamiltonian(metric, ℓπ, Val(:ForwardDiff))
         if pretrain_iters > 0
             train_prob = remake(prob; u0 = θ0)
             tres = SciMLBase.solve(
