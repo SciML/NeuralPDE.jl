@@ -404,6 +404,8 @@ function sample_points(strategy::QuasiRandomTraining, block::ResidualBlock, rng)
     return _qmc_points(block, _seed_sampling_alg(strategy.sampling_alg, rng, false))
 end
 
+const _generic_qmc_sample_points = which(sample_points, Tuple{QuasiRandomTraining, ResidualBlock, Any})
+
 function _qmc_points(block::ResidualBlock, alg)
     lb, ub = block.bounds
     X = QuasiMonteCarlo.sample(block.npoints, lb, ub, alg)
@@ -422,6 +424,10 @@ _sample_points_override(strategy, block, rng) = sample_points(strategy, block, r
 function _sample_points_override(
         strategy::QuasiRandomTraining{<:_BuiltinQMCSampler}, block::ResidualBlock, rng
     )
+    signature = Tuple{typeof(strategy), typeof(block), typeof(rng)}
+    if which(sample_points, signature) !== _generic_qmc_sample_points
+        return sample_points(strategy, block, rng)
+    end
     return _qmc_points(block, _seed_sampling_alg(strategy.sampling_alg, rng, true))
 end
 

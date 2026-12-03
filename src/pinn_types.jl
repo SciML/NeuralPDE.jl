@@ -269,10 +269,11 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
   network). Defaults to `Lux.initialparameters` with `rng`.
 * `rng`: the random number generator used to construct two owned generators, one
   frozen for initial parameters and one that advances with collocation sampling.
-  Construction combines two uniform `Float64` draws into a `UInt64` seed per generator.
+  Each seed uses two scalar `Float64` draws when available. Otherwise, construction
+  uses a scalar `UInt64` draw or a batch of two `Float64` draws.
   A copyable `rng` retains its algorithm (for example, a `StableRNG` stays a `StableRNG`).
   Each copy is reseeded when supported. Copyable generators without reseeding use
-  snapshots after each pair of draws, so their streams are offset by two draws.
+  snapshots after each seed draw or batch.
   A generator such as `RandomDevice` that does not support copying supplies seeds for
   two `Xoshiro` generators. RNG types can signal an unsupported `copy(rng)` or
   `Random.seed!(rng, seed)` by leaving the method undefined or throwing a `MethodError`
@@ -362,9 +363,7 @@ function PhysicsInformedNN(
 end
 
 function _owned_rng(rng::AbstractRNG)
-    high = floor(UInt64, rand(rng) * 2.0^32)
-    low = floor(UInt64, rand(rng) * 2.0^32)
-    seed = (high << 32) | low
+    seed = _rng_seed(rng)
     owned = try
         copy(rng)
     catch err
@@ -381,8 +380,71 @@ function _owned_rng(rng::AbstractRNG)
     return owned
 end
 
-# Implements no `seed!`, so it dispatches to whatever generic fallbacks `Random` has.
 struct _UnseedableRNG <: AbstractRNG end
+
+function _rng_seed(rng)
+    draw = _try_scalar_seed_draw(rng)
+    if draw === nothing
+        seed = _try_scalar_seed_draw(rng, UInt64)
+        seed === nothing || return something(seed)
+        first_draw, second_draw = rand(rng, Float64, 2)
+    else
+        first_draw, second_draw = something(draw), rand(rng)
+    end
+    high = floor(UInt64, first_draw * 2.0^32)
+    low = floor(UInt64, second_draw * 2.0^32)
+    return (high << 32) | low
+end
+
+Base.@noinline _scalar_seed_draw(rng, args...) = rand(rng, args...)
+
+function _try_scalar_seed_draw(rng, args...)
+    try
+        return Some(_scalar_seed_draw(rng, args...))
+    catch err
+        err isa MethodError && err.args isa Tuple && !isempty(err.args) &&
+            (first(err.args) === rng || first(err.args) === typeof(rng)) || rethrow()
+        _generic_scalar_draw(typeof(rng), args...) || rethrow()
+        frames = _seed_draw_frames(catch_backtrace())
+        _missing_scalar_draw(err, frames, args...) || rethrow()
+        return nothing
+    end
+end
+
+function _generic_scalar_draw(R)
+    return _same_draw_method(rand, Tuple{R}, Tuple{_UnseedableRNG}) &&
+        _generic_scalar_draw(R, Float64)
+end
+
+function _generic_scalar_draw(R, ::Type{T}) where {T}
+    U = _UnseedableRNG
+    _same_draw_method(rand, Tuple{R, Type{T}}, Tuple{U, Type{T}}) || return false
+    _same_draw_method(Random.Sampler, Tuple{R, Type{T}, Val{1}}, Tuple{U, Type{T}, Val{1}}) || return false
+    _same_draw_method(Random.Sampler, Tuple{Type{R}, Type{T}, Val{1}}, Tuple{Type{U}, Type{T}, Val{1}}) || return false
+    S = typeof(Random.Sampler(U, T, Val(1)))
+    return _same_draw_method(rand, Tuple{R, S}, Tuple{U, S})
+end
+
+function _same_draw_method(f, actual, baseline)
+    return hasmethod(f, actual) && which(f, actual) === which(f, baseline)
+end
+
+function _missing_scalar_draw(err, frames, args...)
+    try
+        _scalar_seed_draw(_UnseedableRNG(), args...)
+    catch fallback
+        # The generic Random call chain can fail at an internal primitive or sampler.
+        # Match that chain so a missing method inside a custom draw still propagates.
+        return fallback isa MethodError && err.f === fallback.f &&
+            frames == _seed_draw_frames(catch_backtrace())
+    end
+    return false
+end
+
+function _seed_draw_frames(backtrace)
+    frames = Iterators.takewhile(frame -> frame.func !== :_scalar_seed_draw, stacktrace(backtrace))
+    return [(frame.func, frame.file, frame.line) for frame in frames]
+end
 
 # From Julia 1.13 the generic `seed!(::AbstractRNG, seed)` retries with a seeding RNG,
 # and the `MethodError` names that RNG instead of `seed`.

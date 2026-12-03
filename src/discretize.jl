@@ -475,10 +475,11 @@ cb = (state, loss) -> (resample!(state.p, md); false)
 solve(prob, Adam(); callback = cb, maxiters = 1000)
 ```
 
-Without `rng`, every block is drawn through [`NeuralPDE.sample_points`](@ref). With it,
-the built-in QMC samplers draw from `rng`, and all other strategies and samplers receive
-it through `sample_points`. Calls that use the discretization's sampling generator are
-serialized, so problems sharing a discretization can be resampled from concurrent tasks.
+Without `rng`, every block is drawn through [`NeuralPDE.sample_points`](@ref). With an
+explicit `rng`, a specialized `sample_points` method takes precedence and receives that
+generator. The generic QMC method for built-in samplers uses the explicit generator for
+the built-in draws. Calls that use the default `rng = nothing` are serialized per
+discretization. Callers must coordinate concurrent use of an explicitly supplied generator.
 
 Stochastic training uses the discretization's sampling generator by default. Pass an
 explicit seeded generator to resample deterministically and independently of that stream:
@@ -490,9 +491,9 @@ resample!(p, md; rng = Xoshiro(seed))
 For `QuasiRandomTraining`, omitting `rng` uses the generator configured on the built-in
 sampler or randomization. If that generator is the default task RNG, the discretization's
 sampling generator supplies the draw. The discretization's generator also draws the base
-`GridSample` points. An explicit `rng` supplies all built-in draws, including the base grid
-and its built-in randomization. Custom samplers and randomizations manage their own
-randomness. With `R = NoRand()`, `SobolSample`, `LatticeRuleSample` and `HaltonSample`
+`GridSample` points. In the generic QMC path, an explicit `rng` supplies all built-in draws,
+including the base grid and its built-in randomization. Custom samplers and randomizations
+manage their own randomness. With `R = NoRand()`, `SobolSample`, `LatticeRuleSample` and `HaltonSample`
 redraw the same points on every call.
 
 !!! warning

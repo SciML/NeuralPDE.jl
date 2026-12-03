@@ -421,25 +421,35 @@ end
         getp(p2, pinn_metadata(p2).blocks[1].xs)(p2)
 end
 
-struct FloatOnlyRNG{RejectSeed} <: AbstractRNG
+struct SeedDrawRNG{Draw, RejectSeed} <: AbstractRNG
     inner::Xoshiro
 end
 
-Base.copy(rng::R) where {R <: FloatOnlyRNG} = R(copy(rng.inner))
-Random.rand(rng::FloatOnlyRNG) = rand(rng.inner)
-Random.rand(rng::FloatOnlyRNG, ::Type{Float32}) = rand(rng.inner, Float32)
-function Random.rand(rng::FloatOnlyRNG, ::Type{T}, dims::Dims) where {T <: Union{Float32, Float64}}
+Base.copy(rng::R) where {R <: SeedDrawRNG} = R(copy(rng.inner))
+Random.rand(rng::SeedDrawRNG{:scalar}) = rand(rng.inner)
+Random.rand(rng::SeedDrawRNG{:uint}, ::Type{UInt64}) = rand(rng.inner, UInt64)
+Random.rand(rng::SeedDrawRNG{:broken_scalar}) = rand(rng, Float64)
+Random.rand(rng::SeedDrawRNG{:broken_uint}, ::Type{UInt64}) = rand(rng, UInt128)
+Random.rand(rng::SeedDrawRNG, ::Type{Float32}) = rand(rng.inner, Float32)
+function Random.rand(rng::SeedDrawRNG, ::Type{T}, dims::Dims) where {T <: Union{Float32, Float64}}
     return rand(rng.inner, T, dims)
 end
 
-function Random.seed!(rng::FloatOnlyRNG{true}, seed::UInt64)
+const Float64SeedSampler = typeof(Random.Sampler(SeedDrawRNG{:batch, false}, Float64, Val(1)))
+
+function Random.rand(rng::SeedDrawRNG{:broken_sampler}, sp::Float64SeedSampler)
+    return invoke(rand, Tuple{AbstractRNG, Float64SeedSampler}, rng, sp)
+end
+
+function Random.seed!(rng::SeedDrawRNG{:scalar, true}, seed::UInt64)
     rand(rng)
     throw(MethodError(Random.seed!, (rng, seed)))
 end
 
-@testset "owned generators copy a Float-only RNG (explicit rejection = $reject)" for reject in (false, true)
+@testset "owned generators support $draw seed draws (explicit rejection = $reject)" for
+    (draw, reject) in ((:scalar, false), (:scalar, true), (:uint, false), (:batch, false))
     layer = Dense(2, 1; use_bias = false, init_weight = (rng, dims...) -> rand(rng, Float32, dims))
-    R = FloatOnlyRNG{reject}
+    R = SeedDrawRNG{draw, reject}
     source = R(Xoshiro(3))
     strategy = StochasticTraining(16)
     d = PhysicsInformedNN(layer, strategy; rng = source)
@@ -448,11 +458,16 @@ end
     @test d.init_rng !== d.rng
     @test d.rng !== source
     expected = Xoshiro(3)
-    rand(expected, Float64)
-    rand(expected, Float64)
+    advance! = if draw === :uint
+        rng -> rand(rng, UInt64)
+    elseif draw === :batch
+        rng -> rand(rng, Float64, 2)
+    else
+        rng -> (rand(rng), rand(rng))
+    end
+    advance!(expected)
     @test d.init_rng isa R && d.init_rng.inner == expected
-    rand(expected, Float64)
-    rand(expected, Float64)
+    advance!(expected)
     @test d.rng isa R && d.rng.inner == expected
     p1 = discretize(pde_system, d)
     p2 = discretize(pde_system, d)
@@ -468,6 +483,13 @@ end
     @test initial != xs(p2)
     resample!(p1.p, pinn_metadata(p1))
     @test xs(p1) != initial
+end
+
+@testset "errors from implemented seed draws propagate ($draw)" for draw in
+    (:broken_scalar, :broken_uint, :broken_sampler)
+    @test_throws MethodError PhysicsInformedNN(
+        chain, StochasticTraining(16); rng = SeedDrawRNG{draw, false}(Xoshiro(3))
+    )
 end
 
 struct RejectCopyRNG{Unsupported} <: AbstractRNG
@@ -546,6 +568,26 @@ end
     fraction[] = 0.75
     resample!(hprob; rng = Xoshiro(42))
     check_batches()
+end
+
+struct SobolHookRNG <: AbstractRNG
+    fraction::Float64
+end
+
+function NeuralPDE.sample_points(
+        ::QuasiRandomTraining{<:SobolSample}, block::NeuralPDE.ResidualBlock, rng::SobolHookRNG
+    )
+    return hook_batch(block, rng.fraction), nothing
+end
+
+@testset "explicit rng reaches a specialized built-in sampler hook" begin
+    strategy = QuasiRandomTraining(16; sampling_alg = SobolSample())
+    hprob = discretize(pde_system, PhysicsInformedNN(chain, strategy; rng = Xoshiro(2)))
+    rng = SobolHookRNG(0.25)
+    resample!(hprob; rng)
+    for block in pinn_metadata(hprob).blocks
+        @test getp(hprob, block.xs)(hprob) == hook_batch(block, rng.fraction)
+    end
 end
 
 struct YieldingTraining <: NeuralPDE.AbstractTrainingStrategy end
