@@ -122,6 +122,18 @@ function (::RNGStateLayer)(x, ps, st)
     return ps.weight * x .+ (st.offset + rand(st.rng, Float64)), st
 end
 
+# Two fields alias the same RNG, so the draws of one advance the other.
+struct AliasRNGLayer <: LuxCore.AbstractLuxLayer end
+LuxCore.initialparameters(::AbstractRNG, ::AliasRNGLayer) = (; weight = fill(0.8, 1, 1))
+function LuxCore.initialstates(rng::AbstractRNG, ::AliasRNGLayer)
+    shared = LuxCore.replicate(rng)
+    return (; primary = shared, mirror = shared)
+end
+function (::AliasRNGLayer)(x, ps, st)
+    first_draw = rand(st.primary, Float64)
+    return ps.weight * x .+ (first_draw - rand(st.mirror, Float64)), st
+end
+
 pack_with_nothing(x) = (x, nothing)
 pack_named(x) = (; data = x, mode = :inference)
 unpack_named(packed) = packed.data
@@ -575,6 +587,27 @@ end
         @test phi(X) == field
         @test prob.f(prob.u0, prob.p) == loss
         @test !(model.st.layer_1.rng isa Random.TaskLocalRNG)
+    end
+
+    @testset "default-RNG aliases share one snapshot" begin
+        chain = Chain(AliasRNGLayer())
+        Random.seed!(41)
+        prob = discretize(field_system, PhysicsInformedNN(chain, GridTraining(0.25)))
+        net = only(pinn_metadata(prob).networks)
+        model = ModelingToolkitNeuralNets.get_network(getdefault(net.NN))
+        stored = model.st.layer_1
+        @test stored.primary === stored.mirror
+        @test !(stored.primary isa Random.TaskLocalRNG)
+        Random.seed!(41)
+        snapshot = copy(Random.default_rng())
+        @test stored.primary == snapshot
+        draws = rand(copy(snapshot), Float64, 2)
+        phi = NeuralPDE.trial_function(net, prob.u0)
+        X = [0.1 0.7 0.4 0.7]
+        @test phi(X) ≈ 0.8 .* X .+ (draws[1] - draws[2])
+        rand(Random.default_rng(), 8)
+        @test phi(X) ≈ 0.8 .* X .+ (draws[1] - draws[2])
+        @test stored.primary == snapshot
     end
 
     adapters = (
