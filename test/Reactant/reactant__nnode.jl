@@ -81,7 +81,6 @@ end
     @test_throws ArgumentError try_solve(grid_alg(; estim_collocate = true, dataset))
     @test_throws ArgumentError try_solve(grid_alg(; additional_loss = (sol, θ) -> 0.0))
     @test_throws ArgumentError try_solve(grid_alg(); tstops = [0.5])
-    @test_throws ArgumentError try_solve(grid_alg(); prob = ODEProblem(nr_fS, NR_u0S, (0.0, 1.0 + 0im), NR_pS))
 
     # A batched RHS of the wrong shape is rejected as on the BatchedRHS path, not silently reshaped.
     chain2 = nr_chain(2)

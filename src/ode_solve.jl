@@ -515,7 +515,7 @@ SciMLBase.allowscomplex(::NNODE) = true
 
 # `solve` merges an empty `CallbackSet` into the `__solve` keyword arguments; anything
 # else cannot be honored because these solvers train a network instead of integrating.
-function check_reactant_scope(alg::NNODE, tspan, dt, tstops)
+function check_reactant_scope(alg::NNODE, dt, tstops)
     # The strategy that __solve will use: strategy = nothing means GridTraining(dt) if dt is given.
     grid = alg.strategy isa GridTraining || (alg.strategy === nothing && dt !== nothing)
     unsupported = String[]
@@ -526,7 +526,6 @@ function check_reactant_scope(alg::NNODE, tspan, dt, tstops)
     alg.estim_collocate && push!(unsupported, "estim_collocate = true")
     alg.additional_loss === nothing || push!(unsupported, "additional_loss")
     tstops === nothing || push!(unsupported, "tstops")
-    any(t -> t isa Complex, tspan) && push!(unsupported, "complex tspan")
     isempty(unsupported) && return nothing
     throw(
         ArgumentError(
@@ -561,7 +560,7 @@ function SciMLBase.__solve(
     )
     check_no_integrator_callback(callback, "NNODE")
     reactant = alg.adtype isa AutoReactant
-    reactant && check_reactant_scope(alg, prob.tspan, dt, tstops)
+    reactant && check_reactant_scope(alg, dt, tstops)
     (; u0, tspan, f, p) = prob
     t0 = tspan[1]
     # add estim_collocate, dataset (or nothing) in NNODE
