@@ -28,19 +28,19 @@ const CASES = (
 )
 
 @testset "I1/I2: autodiff = false objective (master and independent FD reference)" begin
-    for (name, chain, u0, f, fpt, p, obe) in CASES
+    for (name, chain, u0, f, f_point, p, obe) in CASES
         c = compiled_loss(chain, u0, f, p, false, obe)
         legacy = NeuralPDE.generate_loss(GridTraining(NR_DX), c.phi, f, false, NR_TSPAN, p, true, obe, false)
         @test c.L ≈ legacy(c.θ, nothing) rtol = 1.0e-7
-        L_ref = nr_loss_fd(chain, nr_st(chain), 0.0, u0, fpt, p, c.ps, c.grid)
+        L_ref = nr_loss_fd(chain, nr_st(chain), 0.0, u0, f_point, p, c.ps, c.grid)
         @test c.L ≈ L_ref rtol = 1.0e-7
     end
 end
 
 @testset "I3: autodiff = true objective vs exact per-point loss" begin
-    for (name, chain, u0, f, fpt, p, obe) in CASES
+    for (name, chain, u0, f, f_point, p, obe) in CASES
         c = compiled_loss(chain, u0, f, p, true, obe)
-        @test c.L ≈ nr_loss_exact(chain, nr_st(chain), 0.0, u0, fpt, p, c.ps, c.grid) rtol = 1.0e-12
+        @test c.L ≈ nr_loss_exact(chain, nr_st(chain), 0.0, u0, f_point, p, c.ps, c.grid) rtol = 1.0e-12
     end
     chain = nr_chainC()
     c = compiled_loss(chain, nr_u0C(), nr_fC, NR_pC, true, false; tspan = NR_TSPAN_C, ps = nr_params(chain))
@@ -49,17 +49,17 @@ end
 end
 
 @testset "I4: outer gradient, Float64" begin
-    for (name, chain, u0, f, fpt, p, obe) in (CASES[1], CASES[3])
+    for (name, chain, u0, f, f_point, p, obe) in (CASES[1], CASES[3])
         c = compiled_loss(chain, u0, f, p, true, obe)
         st = nr_st(chain)
-        G_ref = ForwardDiff.gradient(q -> nr_loss_exact(chain, st, 0.0, u0, fpt, p, q, c.grid), c.ps)
+        G_ref = ForwardDiff.gradient(q -> nr_loss_exact(chain, st, 0.0, u0, f_point, p, q, c.grid), c.ps)
         @test nr_relnorm(c.G.depvar, G_ref) ≤ 1.0e-10
     end
-    name, chain, u0, f, fpt, p, obe = CASES[1]
+    name, chain, u0, f, f_point, p, obe = CASES[1]
     c = compiled_loss(chain, u0, f, p, false, obe)
     st = nr_st(chain)
     ϵ = sqrt(eps(Float64))
-    G_ref = ForwardDiff.gradient(q -> nr_loss_fd(chain, st, 0.0, u0, fpt, p, q, c.grid; ϵ), c.ps)
+    G_ref = ForwardDiff.gradient(q -> nr_loss_fd(chain, st, 0.0, u0, f_point, p, q, c.grid; ϵ), c.ps)
     @test nr_relnorm(c.G.depvar, G_ref) ≤ 1.0e-6
 end
 
