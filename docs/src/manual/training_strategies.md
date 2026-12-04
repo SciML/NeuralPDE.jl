@@ -38,19 +38,6 @@ Stochastic training uses the sampling generator owned by [`PhysicsInformedNN`](@
 Pass `rng = Xoshiro(seed)` to [`resample!`](@ref) for a reproducible draw independent
 of that stream.
 
-`QuasiRandomTraining` uses the generator configured on the built-in sampler or
-randomization for initial points and ordinary resampling. A default task RNG and the
-base `GridSample` draw use a separate `Xoshiro` stream seeded at
-[`PhysicsInformedNN`](@ref) construction. With an explicit `rng` passed to
-[`resample!`](@ref), a specialized [`NeuralPDE.sample_points`](@ref) method takes
-precedence and receives that generator. The generic QMC method uses the explicit
-generator for all built-in draws, including the base grid and any built-in randomization.
-Pass a separate generator to leave the discretization and configured generators at
-their current states. Custom samplers and randomizations manage their own randomness.
-With the default `R = NoRand()`, `SobolSample`, `LatticeRuleSample` and `HaltonSample` draw the same
-points on every `resample!` call, so resampling has no effect on them. `GridTraining`
-and `QuadratureTraining` never resample.
-
 Quasi-Newton optimizers (`BFGS`/`LBFGS`) build up an approximation of the curvature of
 the loss (the Hessian or its inverse) across iterations. Resampling the collocation
 points replaces the objective the curvature was estimated for, so the accumulated

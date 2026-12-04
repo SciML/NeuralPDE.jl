@@ -267,20 +267,12 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
 * `init_params`: initial network parameters as a flat vector, a Lux parameter
   `NamedTuple` or a `ComponentArray` (one network), or a vector of those (one per
   network). Defaults to `Lux.initialparameters` with `rng`.
-* `rng`: the random number generator used to construct owned generators for initial
-  parameters and stochastic collocation. Built-in QMC sampling uses a separate
-  `Xoshiro` stream initialized from the collocation seed at construction.
-  Each seed uses two scalar `Float64` draws when available. Otherwise, construction
-  uses a scalar `UInt64` draw, a batch of two `Float64` draws, or a batch of three
-  `Float32` draws, in that order.
-  A copyable `rng` retains its algorithm for initialization and stochastic training
-  (for example, a `StableRNG` stays a `StableRNG`).
-  Each copy is reseeded when supported. Copyable generators without reseeding use
-  snapshots after each seed draw or batch.
-  A generator such as `RandomDevice` that does not support copying supplies seeds for
-  `Xoshiro` generators. RNG types can signal an unsupported `copy(rng)` or
-  `Random.seed!(rng, seed)` by leaving the method undefined or throwing a `MethodError`
-  for that exact call. Other errors propagate.
+* `rng`: the random number generator used to create separate generators for network
+  initialization and stochastic collocation. A copyable custom generator supplies a
+  separate copy for each use and needs only the draw methods used by the network and
+  training strategy. The standard seeded generators supply distinct seeds for the
+  owned streams. A generator that cannot be copied, such as `RandomDevice`, supplies
+  scalar draws to seed two `Xoshiro` generators.
 * `derivative`: the [`AbstractDerivativeLowering`](@ref) used for `Differential`
   operators. Defaults to [`FiniteDifferenceDerivative`](@ref).
 * `param_estim`: when `true`, the parameters of the `PDESystem` are added to the
@@ -307,7 +299,7 @@ how many times `symbolic_discretize` or `discretize` has been called before:
 produces the same initial parameters (`u0`) as `discretize(pdesys, disc)` alone.
 
 Pass a seeded `rng` (for example `Xoshiro(seed)`) to reproduce the initial parameters
-and collocation points drawn from the owned generators. A `StableRNG(seed)` from
+and stochastic collocation points. A `StableRNG(seed)` from
 StableRNGs.jl keeps the initialization and stochastic sampling streams stable across
 Julia versions. `Random.default_rng()` supplies fresh seeds to each discretization by
 default. Seeding that generator before construction reproduces those seeds.
@@ -335,7 +327,6 @@ sol = solve(prob, Adam(0.01); maxiters = 1000)
     init_params
     rng <: AbstractRNG
     init_rng <: AbstractRNG
-    qmc_rng::Union{Nothing, Random.Xoshiro}
     rng_lock::ReentrantLock
     derivative <: AbstractDerivativeLowering
     param_estim::Bool
@@ -359,134 +350,31 @@ function PhysicsInformedNN(
     _check_integral_alg(integral_alg)
     chain = chain isa AbstractArray ? map(_to_lux, chain) : _to_lux(chain)
     init_rng = _owned_rng(rng)
-    sampling_seed = _rng_seed(rng)
-    rng = _owned_rng(rng, sampling_seed)
-    qmc_rng = strategy isa QuasiRandomTraining{<:_BuiltinQMCSampler} ?
-        Random.Xoshiro(sampling_seed) : nothing
+    sampling_rng = _owned_rng(rng)
     return PhysicsInformedNN(
-        chain, strategy, init_params, rng, init_rng, qmc_rng, ReentrantLock(), derivative,
+        chain, strategy, init_params, sampling_rng, init_rng, ReentrantLock(), derivative,
         param_estim, additional_loss, boundary_policy, integral_alg, eval_points
     )
 end
 
-function _owned_rng(rng::AbstractRNG, seed = _rng_seed(rng))
+function _owned_rng(rng::Union{Random.TaskLocalRNG, Random.Xoshiro, Random.MersenneTwister})
+    seed = _rng_seed(rng)
+    return Random.seed!(copy(rng), seed)
+end
+
+function _owned_rng(rng::AbstractRNG)
     owned = try
         copy(rng)
     catch err
         err isa MethodError && err.f === copy && err.args === (rng,) || rethrow()
-        return Random.Xoshiro(seed)
+        nothing
     end
-    owned isa AbstractRNG && owned !== rng || return Random.Xoshiro(seed)
-    try
-        Random.seed!(owned, seed)
-    catch err
-        _unsupported_reseed(err, owned, seed) || rethrow()
-        return copy(rng)
-    end
-    return owned
-end
-
-struct _UnseedableRNG <: AbstractRNG end
-
-function _seed_from_float64(first_draw, second_draw)
-    high = floor(UInt64, first_draw * 2.0^32)
-    low = floor(UInt64, second_draw * 2.0^32)
-    return (high << 32) | low
+    return owned isa AbstractRNG && owned !== rng ? owned : Random.Xoshiro(_rng_seed(rng))
 end
 
 function _rng_seed(rng)
-    draw = _try_seed_draw(rng)
-    draw === nothing || return _seed_from_float64(something(draw), rand(rng))
-    seed = _try_seed_draw(rng, UInt64)
-    seed === nothing || return something(seed)
-    batch = _try_seed_draw(rng, Float64, 2)
-    batch === nothing || return _seed_from_float64(something(batch)...)
-    high, middle, low = map(x -> floor(UInt64, ldexp(x, 24)), rand(rng, Float32, 3))
-    return (high << 40) | (middle << 16) | (low >> 8)
-end
-
-Base.@noinline _seed_draw(rng, args...) = rand(rng, args...)
-
-function _try_seed_draw(rng, args...)
-    try
-        return Some(_seed_draw(rng, args...))
-    catch err
-        err isa MethodError && err.args isa Tuple && !isempty(err.args) &&
-            (first(err.args) === rng || first(err.args) === typeof(rng)) || rethrow()
-        _generic_seed_draw(typeof(rng), args...) || rethrow()
-        frames = _seed_draw_frames(catch_backtrace())
-        _missing_seed_draw(err, frames, args...) || rethrow()
-        return nothing
-    end
-end
-
-function _generic_seed_draw(R)
-    return _same_draw_method(rand, Tuple{R}, Tuple{_UnseedableRNG}) &&
-        _generic_seed_draw(R, Float64)
-end
-
-function _generic_seed_draw(R, ::Type{T}) where {T}
-    U = _UnseedableRNG
-    return _same_draw_method(rand, Tuple{R, Type{T}}, Tuple{U, Type{T}}) &&
-        _generic_sampler(R, T, Val(1))
-end
-
-function _generic_seed_draw(R, ::Type{T}, ::Int) where {T}
-    U = _UnseedableRNG
-    A = Vector{T}
-    _same_draw_method(rand, Tuple{R, Type{T}, Int}, Tuple{U, Type{T}, Int}) || return false
-    _same_draw_method(rand, Tuple{R, Type{T}, Dims{1}}, Tuple{U, Type{T}, Dims{1}}) || return false
-    _same_draw_method(Random.rand!, Tuple{R, A, Type{T}}, Tuple{U, A, Type{T}}) || return false
-    _same_draw_method(Random.Sampler, Tuple{R, Type{T}}, Tuple{U, Type{T}}) || return false
-    _generic_sampler(R, T, Val(Inf)) || return false
-    S = typeof(Random.Sampler(U, T, Val(Inf)))
-    return _same_draw_method(Random.rand!, Tuple{R, A, S}, Tuple{U, A, S})
-end
-
-function _generic_sampler(R, ::Type{T}, repetition::V) where {T, V}
-    U = _UnseedableRNG
-    _same_draw_method(Random.Sampler, Tuple{R, Type{T}, V}, Tuple{U, Type{T}, V}) || return false
-    _same_draw_method(Random.Sampler, Tuple{Type{R}, Type{T}, V}, Tuple{Type{U}, Type{T}, V}) || return false
-    S = typeof(Random.Sampler(U, T, repetition))
-    return _same_draw_method(rand, Tuple{R, S}, Tuple{U, S})
-end
-
-function _same_draw_method(f, actual, baseline)
-    return hasmethod(f, actual) && which(f, actual) === which(f, baseline)
-end
-
-function _missing_seed_draw(err, frames, args...)
-    try
-        _seed_draw(_UnseedableRNG(), args...)
-    catch fallback
-        # The generic Random call chain can fail at an internal primitive or sampler.
-        # Match that chain so a missing method inside a custom draw still propagates.
-        return fallback isa MethodError && err.f === fallback.f &&
-            frames == _seed_draw_frames(catch_backtrace())
-    end
-    return false
-end
-
-function _seed_draw_frames(backtrace)
-    frames = Iterators.takewhile(frame -> frame.func !== :_seed_draw, stacktrace(backtrace))
-    return [(frame.func, frame.file, frame.line) for frame in frames]
-end
-
-# From Julia 1.13 the generic `seed!(::AbstractRNG, seed)` retries with a seeding RNG,
-# and the `MethodError` names that RNG instead of `seed`.
-function _unsupported_reseed(err, rng, seed)
-    err isa MethodError && err.f === Random.seed! && length(err.args) == 2 &&
-        err.args[1] === rng || return false
-    retried = err.args[2]
-    retried === seed && return true
-    return retried isa AbstractRNG && _generic_reseed(rng, seed) && _generic_reseed(rng, retried)
-end
-
-function _generic_reseed(rng, seed)
-    own = Tuple{typeof(rng), typeof(seed)}
-    generic = Tuple{_UnseedableRNG, typeof(seed)}
-    return hasmethod(Random.seed!, own) && hasmethod(Random.seed!, generic) &&
-        which(Random.seed!, own) === which(Random.seed!, generic)
+    high, low = ntuple(_ -> floor(UInt64, ldexp(rand(rng), 32)), 2)
+    return (high << 32) | low
 end
 
 _check_integral_alg(::Nothing) = nothing

@@ -449,7 +449,7 @@ function operating_point(md::PINNMetadata, rng)
     lock(md.disc.rng_lock) do
         for b in md.blocks
             b.xs === nothing && continue
-            X, W = _sample_points_owned(md.disc, b, rng)
+            X, W = sample_points(md.disc.strategy, b, rng)
             op[b.xs] = X
             b.w === nothing || (op[b.w] = W)
         end
@@ -475,11 +475,9 @@ cb = (state, loss) -> (resample!(state.p, md); false)
 solve(prob, Adam(); callback = cb, maxiters = 1000)
 ```
 
-Without `rng`, every block is drawn through [`NeuralPDE.sample_points`](@ref). With an
-explicit `rng`, a specialized `sample_points` method takes precedence and receives that
-generator. The generic QMC method for built-in samplers uses the explicit generator for
-the built-in draws. Calls that use the default `rng = nothing` are serialized per
-discretization. Callers must coordinate concurrent use of an explicitly supplied generator.
+Every block is drawn through [`NeuralPDE.sample_points`](@ref). Calls that use the default
+`rng = nothing` are serialized per discretization. Callers must coordinate concurrent use
+of an explicitly supplied generator.
 
 Stochastic training uses the discretization's sampling generator by default. Pass an
 explicit seeded generator to resample deterministically and independently of that stream:
@@ -487,14 +485,6 @@ explicit seeded generator to resample deterministically and independently of tha
 ```julia
 resample!(p, md; rng = Xoshiro(seed))
 ```
-
-For `QuasiRandomTraining`, omitting `rng` uses the generator configured on the built-in
-sampler or randomization. A default task RNG and the base `GridSample` draw use a separate
-`Xoshiro` stream seeded at [`PhysicsInformedNN`](@ref) construction. In the generic QMC
-path, an explicit `rng` supplies all built-in draws, including the base grid and its
-built-in randomization. Custom samplers and randomizations manage their own randomness.
-With `R = NoRand()`, `SobolSample`, `LatticeRuleSample` and `HaltonSample` redraw the same
-points on every call.
 
 !!! warning
 
@@ -511,22 +501,18 @@ function resample!(p, md::PINNMetadata; rng = nothing)
     resamples(md.disc.strategy) || return p
     if rng === nothing
         lock(md.disc.rng_lock) do
-            _resample_blocks!(p, sys, md) do block
-                _sample_points_owned(md.disc, block, md.disc.rng)
-            end
+            _resample_blocks!(p, sys, md, md.disc.rng)
         end
     else
-        _resample_blocks!(p, sys, md) do block
-            _sample_points_override(md.disc.strategy, block, rng)
-        end
+        _resample_blocks!(p, sys, md, rng)
     end
     return p
 end
 
-function _resample_blocks!(draw, p, sys, md)
+function _resample_blocks!(p, sys, md, rng)
     for b in md.blocks
         b.xs === nothing && continue
-        X, W = draw(b)
+        X, W = sample_points(md.disc.strategy, b, rng)
         setp(sys, b.xs)(p, _similar_array(getp(sys, b.xs)(p), X))
         if b.w !== nothing
             setp(sys, b.w)(p, _similar_array(getp(sys, b.w)(p), W))

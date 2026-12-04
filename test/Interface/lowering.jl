@@ -188,14 +188,15 @@ end
     prob_alone = discretize(pde_system, rdisc)
 
     sdisc = PhysicsInformedNN(chain, StochasticTraining(50; bcs_points = 20); rng = Xoshiro(7))
-    sys = symbolic_discretize(pde_system, sdisc)
+    symbolic_discretize(pde_system, sdisc)
     prob_after = discretize(pde_system, sdisc)
 
     @test prob_after.u0 == prob_alone.u0
     amd = pinn_metadata(prob_alone)
     bmd = pinn_metadata(prob_after)
-    @test getp(prob_after, bmd.blocks[1].xs)(prob_after) ==
-        getp(prob_alone, amd.blocks[1].xs)(prob_alone)
+    for (a, b) in zip(amd.blocks, bmd.blocks)
+        @test getp(prob_after, b.xs)(prob_after) == getp(prob_alone, a.xs)(prob_alone)
+    end
 end
 
 @testset "seeded deterministic resample!" begin
@@ -213,173 +214,6 @@ end
     # an explicit `rng` leaves the discretization's own stream untouched
     @test sdisc.rng == saved_rng
     @test getp(sprob, smd.blocks[1].xs)(sprob) == X0
-end
-
-@testset "seeded resample! drives randomized quasi-random sampling" begin
-    qdisc = PhysicsInformedNN(
-        chain, QuasiRandomTraining(50; bcs_points = 20, resampling = true);
-        rng = Xoshiro(2)
-    )
-    qprob = discretize(pde_system, qdisc)
-    qmd = pinn_metadata(qprob)
-    X0 = copy(getp(qprob, qmd.blocks[1].xs)(qprob))
-    p1 = copy(qprob.p)
-    p2 = copy(qprob.p)
-    resample!(p1, qmd; rng = Xoshiro(42))
-    resample!(p2, qmd; rng = Xoshiro(42))
-    X1 = getp(qprob, qmd.blocks[1].xs)(p1)
-    @test X1 == getp(qprob, qmd.blocks[1].xs)(p2)
-    @test X1 != X0
-    # identically seeded discretizations draw identical initial QMC points
-    qdisc2 = PhysicsInformedNN(
-        chain, QuasiRandomTraining(50; bcs_points = 20, resampling = true);
-        rng = Xoshiro(2)
-    )
-    qprob2 = discretize(pde_system, qdisc2)
-    @test getp(qprob2, pinn_metadata(qprob2).blocks[1].xs)(qprob2) == X0
-    # deterministic bases with R = NoRand() ignore `rng` and redraw the same points
-    sdisc = PhysicsInformedNN(
-        chain,
-        QuasiRandomTraining(50; bcs_points = 20, sampling_alg = SobolSample());
-        rng = Xoshiro(2)
-    )
-    sprob = discretize(pde_system, sdisc)
-    smd = pinn_metadata(sprob)
-    Xs = copy(getp(sprob, smd.blocks[1].xs)(sprob))
-    resample!(sprob)
-    @test getp(sprob, smd.blocks[1].xs)(sprob) == Xs
-    # R-randomized Sobol (power-of-two counts) re-seeds alg.R.rng
-    owen = SobolSample(R = OwenScramble(base = 2, pad = 32))
-    odisc = PhysicsInformedNN(
-        chain,
-        QuasiRandomTraining(64; bcs_points = 32, sampling_alg = owen, resampling = true);
-        rng = Xoshiro(2)
-    )
-    oprob = discretize(pde_system, odisc)
-    omd = pinn_metadata(oprob)
-    Xo0 = copy(getp(oprob, omd.blocks[1].xs)(oprob))
-    op1 = copy(oprob.p)
-    op2 = copy(oprob.p)
-    resample!(op1, omd; rng = Xoshiro(42))
-    resample!(op2, omd; rng = Xoshiro(42))
-    Xo1 = getp(oprob, omd.blocks[1].xs)(op1)
-    @test Xo1 == getp(oprob, omd.blocks[1].xs)(op2)
-    @test Xo1 != Xo0
-    odisc2 = PhysicsInformedNN(
-        chain,
-        QuasiRandomTraining(64; bcs_points = 32, sampling_alg = owen, resampling = true);
-        rng = Xoshiro(2)
-    )
-    oprob2 = discretize(pde_system, odisc2)
-    @test getp(oprob2, pinn_metadata(oprob2).blocks[1].xs)(oprob2) == Xo0
-end
-
-@testset "GridSample RNG ownership ($(typeof(sampler.R)))" for sampler in
-    (GridSample(), GridSample(R = QuasiMonteCarlo.Shift()))
-    strategy = QuasiRandomTraining(16; sampling_alg = sampler)
-    function grid_draws(task_seed, pinn_seed, resample_seed)
-        Random.seed!(task_seed)
-        grid_prob = discretize(pde_system, PhysicsInformedNN(chain, strategy; rng = Xoshiro(pinn_seed)))
-        read_points = getp(grid_prob, first(pinn_metadata(grid_prob).blocks).xs)
-        initial_points = copy(read_points(grid_prob))
-        task_state = copy(Random.default_rng())
-        resample!(grid_prob; rng = Xoshiro(resample_seed))
-        @test copy(Random.default_rng()) == task_state
-        return initial_points, copy(read_points(grid_prob))
-    end
-    initial, resampled = grid_draws(10, 20, 30)
-    other_initial, other_resampled = grid_draws(11, 20, 30)
-    @test other_initial == initial
-    @test other_resampled == resampled
-    changed_initial, changed_resampled = grid_draws(10, 21, 31)
-    @test changed_initial != initial
-    @test changed_resampled != resampled
-end
-
-@testset "configured QMC RNG precedence" begin
-    for make_sampler in (
-            rng -> LatinHypercubeSample(; rng), rng -> RandomSample(; rng),
-            rng -> RandomizedHaltonSample(; rng), rng -> SobolSample(R = QuasiMonteCarlo.Shift(; rng)),
-        )
-        @testset "$(nameof(typeof(make_sampler(Xoshiro(10)))))" begin
-            sampler_rng = Xoshiro(10)
-            expected_rng = copy(sampler_rng)
-            make_disc(rng) = PhysicsInformedNN(
-                chain, QuasiRandomTraining(16; sampling_alg = make_sampler(rng)); rng = Xoshiro(2)
-            )
-            qdisc = make_disc(sampler_rng)
-            pinn_state = copy(qdisc.rng)
-            qprob = discretize(pde_system, qdisc)
-            qmd = pinn_metadata(qprob)
-            read_points(block) = getp(qprob, block.xs)(qprob)
-            function check_draws(rng)
-                sampler = make_sampler(rng)
-                for block in qmd.blocks
-                    @test read_points(block) == QuasiMonteCarlo.sample(block.npoints, block.bounds..., sampler)
-                end
-            end
-            check_draws(expected_rng)
-            @test sampler_rng == expected_rng
-            @test qdisc.rng == pinn_state
-            other = discretize(pde_system, make_disc(Xoshiro(11)))
-            other_block = first(pinn_metadata(other).blocks)
-            @test read_points(first(qmd.blocks)) != getp(other, other_block.xs)(other)
-
-            resample!(qprob)
-            check_draws(expected_rng)
-            @test sampler_rng == expected_rng
-            @test qdisc.rng == pinn_state
-
-            for _ in 1:2
-                resample!(qprob; rng = Xoshiro(42))
-                check_draws(Xoshiro(42))
-                @test sampler_rng == expected_rng
-                @test qdisc.rng == pinn_state
-            end
-        end
-    end
-end
-
-struct PositionalSampler <: QuasiMonteCarlo.SamplingAlgorithm
-    rng::Xoshiro
-end
-
-function QuasiMonteCarlo.sample(n::Integer, d::Integer, sampler::PositionalSampler, T = Float64)
-    return rand(sampler.rng, T, d, n)
-end
-
-struct PositionalRandomizedSampler{R} <: QuasiMonteCarlo.SamplingAlgorithm
-    R::R
-end
-
-function QuasiMonteCarlo.sample(
-        n::Integer, d::Integer, sampler::PositionalRandomizedSampler, T = Float64
-    )
-    return QuasiMonteCarlo.sample(n, d, SobolSample(; sampler.R), T)
-end
-
-@testset "positional QMC sampler (nested randomization = $nested)" for nested in (false, true)
-    make_sampler(rng) =
-        nested ? PositionalRandomizedSampler(QuasiMonteCarlo.Shift(; rng)) : PositionalSampler(rng)
-    sampler_rng = Xoshiro(10)
-    qdisc = PhysicsInformedNN(
-        chain, QuasiRandomTraining(16; sampling_alg = make_sampler(sampler_rng));
-        rng = Xoshiro(2)
-    )
-    expected = make_sampler(copy(sampler_rng))
-    qprob = discretize(pde_system, qdisc)
-    qmd = pinn_metadata(qprob)
-    for block in qmd.blocks
-        X = QuasiMonteCarlo.sample(block.npoints, block.bounds..., expected)
-        @test getp(qprob, block.xs)(qprob) == X
-    end
-    explicit_rng = Xoshiro(42)
-    resample!(qprob.p, qmd; rng = explicit_rng)
-    for block in qmd.blocks
-        X = QuasiMonteCarlo.sample(block.npoints, block.bounds..., expected)
-        @test getp(qprob, block.xs)(qprob) == X
-    end
-    @test explicit_rng == Xoshiro(42)
 end
 
 @testset "unseeded discretizations draw distinct weights and points" begin
@@ -407,7 +241,7 @@ end
     @test discretize(pde_system, d2).u0 != discretize(pde_system, ddisc).u0
 end
 
-@testset "owned generators keep the algorithm of a reseedable rng ($(nameof(R)))" for R in
+@testset "owned generators preserve the RNG type ($(nameof(R)))" for R in
     (StableRNG, MersenneTwister)
     newdisc() = PhysicsInformedNN(chain, StochasticTraining(50; bcs_points = 20); rng = R(3))
     d = newdisc()
@@ -421,146 +255,85 @@ end
         getp(p2, pinn_metadata(p2).blocks[1].xs)(p2)
 end
 
-struct SeedDrawRNG{Draw, RejectSeed} <: AbstractRNG
+struct MatrixOnlyRNG <: AbstractRNG
     inner::Xoshiro
 end
 
-Base.copy(rng::R) where {R <: SeedDrawRNG} = R(copy(rng.inner))
-Random.rand(rng::SeedDrawRNG{:scalar}) = rand(rng.inner)
-Random.rand(rng::SeedDrawRNG{:uint}, ::Type{UInt64}) = rand(rng.inner, UInt64)
-Random.rand(rng::SeedDrawRNG{:broken_scalar}) = rand(rng, Float64)
-Random.rand(rng::SeedDrawRNG{:broken_uint}, ::Type{UInt64}) = rand(rng, UInt128)
-Random.rand(rng::SeedDrawRNG, ::Type{Float32}, dims::Dims) = rand(rng.inner, Float32, dims)
-function Random.rand(
-        rng::Union{SeedDrawRNG{:scalar}, SeedDrawRNG{:uint}, SeedDrawRNG{:batch}},
-        ::Type{Float64}, dims::Dims
+Base.copy(rng::MatrixOnlyRNG) = MatrixOnlyRNG(copy(rng.inner))
+Random.rand(rng::MatrixOnlyRNG, ::Type{Float32}, m::Int, n::Int) = rand(rng.inner, Float32, m, n)
+
+struct Float32BatchRNG <: AbstractRNG
+    inner::Xoshiro
+end
+
+Base.copy(rng::Float32BatchRNG) = Float32BatchRNG(copy(rng.inner))
+Random.rand(rng::Float32BatchRNG, ::Type{Float32}, n::Int, dims::Int...) =
+    rand(rng.inner, Float32, n, dims...)
+
+function float32_stochastic_prob(rng)
+    layer = Dense(2, 1; use_bias = false, init_weight = (rng, m, n) -> rand(rng, Float32, m, n))
+    disc = PhysicsInformedNN(
+        layer, StochasticTraining(16); rng, init_params = Float32[0.5, 0.25]
     )
-    return rand(rng.inner, Float64, dims)
+    return discretize(pde_system, disc)
 end
 
-function Random.rand!(rng::SeedDrawRNG{:broken_batch}, xs::Vector{Float64}, ::Type{Float64})
-    return rand!(rng, xs, Random.Sampler(rng, Float64))
+function pde_points(prob)
+    block = first(pinn_metadata(prob).blocks)
+    return getp(prob, block.xs)(prob)
 end
 
-const Float64SeedSampler = typeof(Random.Sampler(SeedDrawRNG{:batch, false}, Float64, Val(1)))
-
-function Random.rand(rng::SeedDrawRNG{:broken_sampler}, sp::Float64SeedSampler)
-    return invoke(rand, Tuple{AbstractRNG, Float64SeedSampler}, rng, sp)
-end
-
-function Random.seed!(rng::SeedDrawRNG{:scalar, true}, seed::UInt64)
-    rand(rng)
-    throw(MethodError(Random.seed!, (rng, seed)))
-end
-
-@testset "owned generators support $draw seed draws (explicit rejection = $reject)" for
-    (draw, reject) in ((:scalar, false), (:scalar, true), (:uint, false), (:batch, false))
-    layer = Dense(2, 1; use_bias = false, init_weight = (rng, dims...) -> rand(rng, Float32, dims))
-    R = SeedDrawRNG{draw, reject}
-    source = R(Xoshiro(3))
-    strategy = StochasticTraining(16)
-    d = PhysicsInformedNN(layer, strategy; rng = source)
-    @test d.init_rng isa R
-    @test d.rng isa R
-    @test d.init_rng !== d.rng
-    @test d.rng !== source
-    expected = Xoshiro(3)
-    advance! = if draw === :uint
-        rng -> rand(rng, UInt64)
-    elseif draw === :batch
-        rng -> rand(rng, Float64, 2)
-    else
-        rng -> (rand(rng), rand(rng))
-    end
-    advance!(expected)
-    @test d.init_rng isa R && d.init_rng.inner == expected
-    advance!(expected)
-    @test d.rng isa R && d.rng.inner == expected
-    p1 = discretize(pde_system, d)
-    p2 = discretize(pde_system, d)
-    fresh = discretize(pde_system, PhysicsInformedNN(layer, strategy; rng = R(Xoshiro(3))))
-    @test length(p1.u0) == 2
-    @test all(isfinite, p1.u0)
-    @test p1.u0 == p2.u0 == fresh.u0
-    xs(p) = getp(p, first(pinn_metadata(p).blocks).xs)(p)
-    initial = copy(xs(p1))
+@testset "matrix-only Float32 PINN RNG" begin
+    source = MatrixOnlyRNG(Xoshiro(3))
+    p1 = float32_stochastic_prob(source)
+    p2 = float32_stochastic_prob(MatrixOnlyRNG(Xoshiro(3)))
+    initial = copy(pde_points(p1))
+    @test initial isa Matrix{Float32}
     @test size(initial) == (2, 16)
     @test all(isfinite, initial)
-    @test initial == xs(fresh)
-    @test initial != xs(p2)
-    resample!(p1.p, pinn_metadata(p1))
-    @test xs(p1) != initial
-end
-
-@testset "Float32 batch-only PINN RNG" begin
-    layer = Dense(2, 1; use_bias = false, init_weight = (rng, dims...) -> rand(rng, Float32, dims))
-    function make_prob()
-        rng = SeedDrawRNG{:float32_batch, false}(Xoshiro(3))
-        d = PhysicsInformedNN(layer, StochasticTraining(16); rng, init_params = Float32[0.5, 0.25])
-        return discretize(pde_system, d)
-    end
-    p1, p2 = make_prob(), make_prob()
-    @test eltype(p1.u0) === Float32
-    @test all(isfinite, p1.u0)
-    @test p1.u0 == p2.u0
-    xs(p) = getp(p, first(pinn_metadata(p).blocks).xs)(p)
-    initial = copy(xs(p1))
-    @test eltype(initial) === Float32
-    @test size(initial) == (2, 16)
-    @test all(isfinite, initial)
-    @test initial == xs(p2)
+    @test pde_points(p2) == initial
     resample!(p1)
     resample!(p2)
-    @test xs(p1) != initial
-    @test xs(p1) == xs(p2)
+    @test pde_points(p1) != initial
+    @test pde_points(p1) == pde_points(p2)
+    @test source.inner == Xoshiro(3)
 end
 
-@testset "Latin hypercube with a batch PINN RNG (configured = $configured)" for configured in (false, true)
-    layer = Dense(2, 1; use_bias = false, init_weight = (rng, dims...) -> rand(rng, Float32, dims))
-    function make_prob(sampler_rng)
-        strategy = configured ?
-            QuasiRandomTraining(16; sampling_alg = LatinHypercubeSample(; rng = sampler_rng)) :
-            QuasiRandomTraining(16)
-        rng = SeedDrawRNG{:scalar, false}(Xoshiro(3))
-        return discretize(pde_system, PhysicsInformedNN(layer, strategy; rng))
+@testset "Float32 batch PINN RNG across task world ages" begin
+    points() = pde_points(float32_stochastic_prob(Float32BatchRNG(Xoshiro(3))))
+    expected = points()
+    ready, resume = Base.Event(), Base.Event()
+    parked = @async begin
+        notify(ready)
+        wait(resume)
+        points()
     end
-    sampler_rng = Xoshiro(10)
-    expected_rng = copy(sampler_rng)
-    p1, p2 = make_prob(sampler_rng), make_prob(copy(expected_rng))
-    blocks = pinn_metadata(p1).blocks
-    batches(p) = [copy(getp(p, b.xs)(p)) for b in pinn_metadata(p).blocks]
-    expected_batches(rng) = [
-        QuasiMonteCarlo.sample(b.npoints, b.bounds..., LatinHypercubeSample(; rng)) for b in blocks
-    ]
-    initial = batches(p1)
-    @test all(X -> all(isfinite, X), initial)
-    @test initial == batches(p2)
-    if configured
-        @test initial == expected_batches(expected_rng)
-        @test sampler_rng == expected_rng
-    end
-    resample!(p1)
-    resample!(p2)
-    @test all(X -> all(isfinite, X), batches(p1))
-    @test batches(p1) != initial
-    @test batches(p1) == batches(p2)
-    if configured
-        @test batches(p1) == expected_batches(expected_rng)
-        @test sampler_rng == expected_rng
-    end
-    resample!(p1; rng = Xoshiro(42))
-    @test batches(p1) == expected_batches(Xoshiro(42))
-    @test sampler_rng == expected_rng
-    resample!(p1)
-    resample!(p2)
-    @test batches(p1) == batches(p2)
+    wait(ready)
+    @eval Random.rand(rng::Float32BatchRNG, ::Type{Float64}, n::Int, dims::Int...) =
+        rand(rng.inner, Float64, n, dims...)
+    notify(resume)
+    @test fetch(parked) == expected
+    latest = Base.invokelatest(points)
+    @test latest isa Matrix{Float32}
+    @test size(latest) == (2, 16)
+    @test all(isfinite, latest)
 end
 
-@testset "errors from implemented seed draws propagate ($draw)" for draw in
-    (:broken_scalar, :broken_uint, :broken_sampler, :broken_batch)
-    @test_throws MethodError PhysicsInformedNN(
-        chain, StochasticTraining(16); rng = SeedDrawRNG{draw, false}(Xoshiro(3))
+@testset "direct QMC sampling with a matrix-only RNG ($(typeof(sampler)))" for sampler in
+    (LatinHypercubeSample(), RandomSample(), SobolSample(R = QuasiMonteCarlo.Shift()))
+    block = first(md.blocks)
+    lb, ub = block.bounds
+    strategy = QuasiRandomTraining(block.npoints; sampling_alg = sampler)
+    expected, actual = fetch(
+        @async begin
+            Random.seed!(42)
+            expected = QuasiMonteCarlo.sample(block.npoints, lb, ub, sampler)
+            Random.seed!(42)
+            actual, weights = NeuralPDE.sample_points(strategy, block, MatrixOnlyRNG(Xoshiro(3)))
+            expected, (actual, weights)
+        end
     )
+    @test actual == (expected, nothing)
 end
 
 struct RejectCopyRNG{Unsupported} <: AbstractRNG
@@ -571,19 +344,8 @@ Random.rand(rng::RejectCopyRNG, ::Type{Float64}) = rand(rng.inner, Float64)
 Base.copy(rng::RejectCopyRNG{true}) = throw(MethodError(copy, (rng,)))
 Base.copy(::RejectCopyRNG{false}) = throw(ArgumentError("invalid copy state"))
 
-struct RejectSeedRNG <: AbstractRNG
-    inner::Xoshiro
-end
-
-Random.rand(rng::RejectSeedRNG, ::Type{Float64}) = rand(rng.inner, Float64)
-Base.copy(rng::RejectSeedRNG) = RejectSeedRNG(copy(rng.inner))
-Random.seed!(::RejectSeedRNG, ::UInt64) = throw(ArgumentError("invalid reseed state"))
-
-@testset "owned generator capability failures" begin
+@testset "owned generator copy failures" begin
     strategy = StochasticTraining(16)
-    @test_throws ArgumentError("invalid reseed state") PhysicsInformedNN(
-        chain, strategy; rng = RejectSeedRNG(Xoshiro(3))
-    )
     @test_throws ArgumentError("invalid copy state") PhysicsInformedNN(
         chain, strategy; rng = RejectCopyRNG{false}(Xoshiro(3))
     )
@@ -595,109 +357,6 @@ Random.seed!(::RejectSeedRNG, ::UInt64) = throw(ArgumentError("invalid reseed st
         @test owned == Xoshiro((high << 32) | low)
     end
     @test source.inner == expected
-end
-
-struct ForwardingSeedRNG <: AbstractRNG
-    inner::Xoshiro
-end
-
-Random.rand(rng::ForwardingSeedRNG, ::Type{Float64}) = rand(rng.inner, Float64)
-Base.copy(rng::ForwardingSeedRNG) = ForwardingSeedRNG(copy(rng.inner))
-Random.seed!(rng::ForwardingSeedRNG, seed::UInt64) = Random.seed!(rng, Xoshiro(seed))
-
-@testset "errors from a custom reseed implementation propagate" begin
-    @test_throws MethodError PhysicsInformedNN(
-        chain, StochasticTraining(16); rng = ForwardingSeedRNG(Xoshiro(3))
-    )
-end
-
-struct HookSampler <: QuasiMonteCarlo.SamplingAlgorithm
-    fraction::Base.RefValue{Float64}
-end
-
-hook_batch(block, fraction) =
-    repeat(block.bounds[1] .+ fraction .* (block.bounds[2] .- block.bounds[1]), 1, block.npoints)
-
-function NeuralPDE.sample_points(
-        strategy::QuasiRandomTraining{HookSampler}, block::NeuralPDE.ResidualBlock, rng
-    )
-    return hook_batch(block, strategy.sampling_alg.fraction[]), nothing
-end
-
-@testset "custom sampler through the sample_points hook" begin
-    fraction = Ref(0.25)
-    strategy = QuasiRandomTraining(16; sampling_alg = HookSampler(fraction))
-    hprob = discretize(pde_system, PhysicsInformedNN(chain, strategy))
-    blocks = pinn_metadata(hprob).blocks
-    check_batches() = for block in blocks
-        @test getp(hprob, block.xs)(hprob) == hook_batch(block, fraction[])
-    end
-    check_batches()
-    fraction[] = 0.5
-    resample!(hprob)
-    check_batches()
-    fraction[] = 0.75
-    resample!(hprob; rng = Xoshiro(42))
-    check_batches()
-end
-
-struct SobolHookRNG <: AbstractRNG
-    fraction::Float64
-end
-
-function NeuralPDE.sample_points(
-        ::QuasiRandomTraining{<:SobolSample}, block::NeuralPDE.ResidualBlock, rng::SobolHookRNG
-    )
-    return hook_batch(block, rng.fraction), nothing
-end
-
-@testset "explicit rng reaches a specialized built-in sampler hook" begin
-    strategy = QuasiRandomTraining(16; sampling_alg = SobolSample())
-    hprob = discretize(pde_system, PhysicsInformedNN(chain, strategy; rng = Xoshiro(2)))
-    rng = SobolHookRNG(0.25)
-    resample!(hprob; rng)
-    for block in pinn_metadata(hprob).blocks
-        @test getp(hprob, block.xs)(hprob) == hook_batch(block, rng.fraction)
-    end
-end
-
-struct LateHookRNG <: AbstractRNG
-    inner::Xoshiro
-end
-
-function Random.rand(rng::LateHookRNG, ::Type{T}, dims::Dims) where {T}
-    return rand(rng.inner, T, dims)
-end
-
-@testset "explicit QMC RNG uses the calling task's world age" begin
-    sampler_rng = Xoshiro(10)
-    strategy = QuasiRandomTraining(16; sampling_alg = RandomSample(; rng = sampler_rng))
-    hprob = discretize(pde_system, PhysicsInformedNN(chain, strategy; rng = Xoshiro(2)))
-    configured_state = copy(sampler_rng)
-    blocks = pinn_metadata(hprob).blocks
-    batches() = [copy(getp(hprob, b.xs)(hprob)) for b in blocks]
-    expected_sampler = RandomSample(; rng = Xoshiro(42))
-    expected = [QuasiMonteCarlo.sample(b.npoints, b.bounds..., expected_sampler) for b in blocks]
-    rng = LateHookRNG(Xoshiro(42))
-    ready, resume = Channel{Nothing}(0), Channel{Nothing}(0)
-    parked = @async begin
-        put!(ready, nothing)
-        take!(resume)
-        resample!(hprob; rng)
-        (batches(), copy(sampler_rng))
-    end
-    take!(ready)
-    @eval function NeuralPDE.sample_points(
-            ::QuasiRandomTraining{<:RandomSample}, block::NeuralPDE.ResidualBlock, ::LateHookRNG
-        )
-        return hook_batch(block, 0.25), nothing
-    end
-    put!(resume, nothing)
-    actual, state = fetch(parked)
-    @test actual == expected
-    @test state == configured_state
-    Base.invokelatest(resample!, hprob; rng)
-    @test batches() == [hook_batch(b, 0.25) for b in blocks]
 end
 
 struct YieldingTraining <: NeuralPDE.AbstractTrainingStrategy end

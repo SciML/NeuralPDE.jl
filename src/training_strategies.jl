@@ -135,14 +135,7 @@ that accelerate the convergence in high dimensional spaces over pure random sequ
 
 * `bcs_points`: the number of quasi-random points in a sample for boundary conditions
   (by default, it equals `points`),
-* `sampling_alg`: the quasi-Monte Carlo sampling algorithm. For PDEs, built-in samplers
-  and randomizations use their configured generators for initial points and ordinary
-  resampling. A default task RNG and the base `GridSample` draw use a separate `Xoshiro`
-  stream seeded at [`PhysicsInformedNN`](@ref) construction.
-  With an explicit `rng` passed to [`resample!`](@ref), a specialized
-  [`NeuralPDE.sample_points`](@ref) method takes precedence and receives that generator.
-  The generic QMC method uses the explicit generator for every built-in draw.
-  Custom samplers and randomizations manage their own randomness.
+* `sampling_alg`: the quasi-Monte Carlo sampling algorithm,
 * `resampling`: whether [`resample!`](@ref) draws a new sample for PDE problems. For the
   ODE solvers, `false` generates `minibatch` samples in advance and selects one of them at
   random on every objective evaluation.
@@ -402,98 +395,10 @@ function collocation_count(strategy::QuasiRandomTraining, kind, ivpos, bounds, p
     return kind == :pde ? strategy.points : strategy.bcs_points
 end
 
-const _QMC_DRAW_KEY = gensym(:qmc_draw)
-
 function sample_points(strategy::QuasiRandomTraining, block::ResidualBlock, rng)
-    draw = get(task_local_storage(), _QMC_DRAW_KEY, nothing)
-    if draw !== nothing && draw.strategy === strategy && draw.block === block && draw.rng === rng
-        alg = _seed_sampling_alg(strategy.sampling_alg, draw.qmc_rng, draw.override)
-    else
-        alg = _seed_sampling_alg(strategy.sampling_alg, rng, false)
-    end
     lb, ub = block.bounds
-    X = QuasiMonteCarlo.sample(block.npoints, lb, ub, alg)
+    X = QuasiMonteCarlo.sample(block.npoints, lb, ub, strategy.sampling_alg)
     return Matrix{eltype(lb)}(reshape(X, length(lb), block.npoints)), nothing
-end
-
-const _BuiltinQMCSampler = Union{
-    FaureSample, GridSample, HaltonSample, KroneckerSample, LatinHypercubeSample,
-    LatticeRuleSample, RandomSample, RandomizedHaltonSample, SobolSample,
-    VanDerCorputSample,
-}
-
-function _sample_points_owned(disc, block, rng)
-    qmc_rng = rng === disc.rng ? disc.qmc_rng : rng
-    return _sample_points_with_qmc_rng(disc.strategy, block, rng, qmc_rng, false)
-end
-
-_sample_points_override(strategy, block, rng) =
-    _sample_points_with_qmc_rng(strategy, block, rng, rng, true)
-
-_sample_points_with_qmc_rng(strategy, block, rng, qmc_rng, override) =
-    sample_points(strategy, block, rng)
-
-function _sample_points_with_qmc_rng(
-        strategy::QuasiRandomTraining{<:_BuiltinQMCSampler}, block::ResidualBlock, rng,
-        qmc_rng, override
-    )
-    draw = (; strategy, block, rng, qmc_rng, override)
-    # Ordinary dispatch selects the hook visible in the calling task's world.
-    return task_local_storage(_QMC_DRAW_KEY, draw) do
-        sample_points(strategy, block, rng)
-    end
-end
-
-function _qmc_rng(configured, rng, override)
-    override && return rng
-    # QuasiMonteCarlo 0.3 can use Julia 1.10's legacy wrapper for the task RNG.
-    use_default = configured === Random.default_rng() || configured === LatinHypercubeSample().rng
-    return use_default ? rng : configured
-end
-
-_seed_sampling_alg(alg, rng, override) = alg
-for Sampler in (LatinHypercubeSample, RandomSample, RandomizedHaltonSample)
-    @eval _seed_sampling_alg(alg::$Sampler, rng, override) =
-        $Sampler(; rng = _qmc_rng(alg.rng, rng, override))
-end
-
-struct _RNGGridSample{R, RNG} <: QuasiMonteCarlo.SamplingAlgorithm
-    R::R
-    rng::RNG
-end
-
-function QuasiMonteCarlo.sample(n::Integer, d::Integer, alg::_RNGGridSample, ::Type{T}) where {T}
-    grid = range(zero(T), one(T); length = n + 1)
-    samples = [rand(alg.rng, grid, n) for _ in 1:d]
-    return QuasiMonteCarlo.randomize(mapreduce(permutedims, vcat, samples), alg.R)
-end
-
-function _seed_sampling_alg(alg::GridSample, rng, override)
-    return _RNGGridSample(_seed_randomization(alg.R, rng, override), rng)
-end
-
-for Sampler in (FaureSample, HaltonSample, LatticeRuleSample, SobolSample)
-    @eval function _seed_sampling_alg(alg::$Sampler, rng, override)
-        R = _seed_randomization(alg.R, rng, override)
-        return R === alg.R ? alg : $Sampler(; R)
-    end
-end
-
-function _seed_sampling_alg(alg::KroneckerSample, rng, override)
-    R = _seed_randomization(alg.R, rng, override)
-    return R === alg.R ? alg : KroneckerSample(; alg.generator, R)
-end
-
-function _seed_sampling_alg(alg::VanDerCorputSample, rng, override)
-    R = _seed_randomization(alg.R, rng, override)
-    return R === alg.R ? alg : VanDerCorputSample(; alg.base, R)
-end
-
-_seed_randomization(R, rng, override) = R
-_seed_randomization(R::Shift, rng, override) = Shift(; rng = _qmc_rng(R.rng, rng, override))
-for Randomization in (DigitalShift, MatousekScramble, OwenScramble)
-    @eval _seed_randomization(R::$Randomization, rng, override) =
-        $Randomization(; R.base, R.pad, rng = _qmc_rng(R.rng, rng, override))
 end
 
 resamples(strategy::QuasiRandomTraining) = strategy.resampling
