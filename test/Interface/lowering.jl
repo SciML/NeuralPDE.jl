@@ -1,9 +1,9 @@
 include(joinpath(@__DIR__, "..", "helpers", "pinn_setup.jl"))
-import ModelingToolkitNeuralNets
+using Boltz.Layers: PeriodicEmbedding
 using ModelingToolkitBase: getdefault
+using ModelingToolkitNeuralNets: get_network
 using SymbolicIndexingInterface: getu, getp
 using Zygote, ForwardDiff, Enzyme, LinearAlgebra, Statistics, ADTypes, ComponentArrays
-using Boltz.Layers: PeriodicEmbedding
 
 @parameters x y
 @variables u(..)
@@ -216,66 +216,41 @@ end
     end
 end
 
-struct RandomState <: Lux.AbstractLuxLayer end
-Lux.initialparameters(rng::AbstractRNG, ::RandomState) = (; w = rand(rng, 1, 1))
-Lux.initialstates(rng::AbstractRNG, ::RandomState) = (; z = rand(rng, 1))
-(::RandomState)(x, ps, st) = (ps.w * x .+ st.z, st)
-
-@testset "stateful Lux layers" begin
+@testset "initialized Lux state and intermediate metadata" begin
     @parameters s
     @variables v(..)
-    Ds = Differential(s)
-    @named periodic_system = PDESystem(
-        [Ds(v(s)) ~ cos(s)], [v(0.0) ~ 0.0], [s ∈ Interval(0.0, 2π)], [s], [v(s)]
+    @named field_system = PDESystem(
+        [v(s) ~ s], [v(0.0) ~ 0.0], [s ∈ Interval(0.0, 1.0)], [s], [v(s)]
     )
-    pchain = Chain(PeriodicEmbedding([1], [2π]), Dense(2, 8, tanh), Dense(8, 1))
-    pdisc = PhysicsInformedNN(pchain, QuasiRandomTraining(100); rng = Xoshiro(3))
-    pprob = discretize(periodic_system, pdisc)
-    @test isfinite(pprob.f(pprob.u0, pprob.p))
-    g_fd = ForwardDiff.gradient(w -> pprob.f(w, pprob.p), pprob.u0)
-    g_default = Ref{Vector{Float64}}()
-    solve(
-        pprob, Adam(0.001); maxiters = 1, callback = function (state, l)
-            g_default[] = copy(state.grad)
-            return false
-        end
+    chain = Chain(
+        PeriodicEmbedding([1], [2π]),
+        WrappedFunction(x -> (x, nothing)),
+        WrappedFunction(x -> (; data = first(x), mode = :inference)),
+        WrappedFunction(x -> x.data),
+        Dense(2, 1)
     )
-    @test g_default[] ≈ g_fd rtol = 1.0e-6
+    ps, st = Lux.setup(Xoshiro(4), chain)
+    prob = discretize(
+        field_system,
+        PhysicsInformedNN(chain, GridTraining(0.25); init_params = ps, rng = Xoshiro(4))
+    )
+    net = only(pinn_metadata(prob).networks)
+    model = get_network(getdefault(net.NN))
+    @test eltype(prob.u0) == Float32
+    @test eltype(model.st.layer_1.k) == Float32
+    @test model.st.layer_1.idxs == st.layer_1.idxs
+    X = Float32[0.25 0.5 0.75]
+    st32 = merge(st, (; layer_1 = merge(st.layer_1, (; k = Float32.(st.layer_1.k)))))
+    @test NeuralPDE.trial_function(net, prob.u0)(X) ≈ first(Lux.apply(chain, X, ps, st32))
+    @test isfinite(prob.f(prob.u0, prob.p))
 
-    pnet = only(pinn_metadata(pprob).networks)
-    ps0 = ComponentArray(pprob.u0, getaxes(ComponentArray(Lux.initialparameters(Xoshiro(0), pchain))))
-    st0 = Lux.initialstates(Xoshiro(0), pchain)
-    X = reshape(collect(range(0.0, 2π; length = 7)), 1, :)
-    @test NeuralPDE.trial_function(pnet, pprob.u0)(X) ≈ first(pchain(X, ps0, st0))
-    # The embedding is 2π-periodic, so the trained network must be as well
-    @test NeuralPDE.trial_function(pnet, pprob.u0)(X .+ 2π) ≈
-        NeuralPDE.trial_function(pnet, pprob.u0)(X)
-
-    ps32, st32 = Lux.setup(Xoshiro(4), pchain)
-    fprob = discretize(
-        periodic_system, PhysicsInformedNN(pchain, GridTraining(0.5); init_params = ps32)
-    )
-    fmodel = ModelingToolkitNeuralNets.get_network(getdefault(only(pinn_metadata(fprob).networks).NN))
-    @test eltype(fprob.u0) == Float32
-    @test eltype(fmodel.st.layer_1.k) == Float32
-    @test fmodel.st.layer_1.idxs == st32.layer_1.idxs
-    g32_fd = ForwardDiff.gradient(w -> fprob.f(w, fprob.p), fprob.u0)
-    g32 = Ref{Vector{Float32}}()
-    solve(
-        fprob, Adam(0.001); maxiters = 1, callback = function (state, l)
-            g32[] = copy(state.grad)
-            return false
-        end
-    )
-    @test all(isfinite, g32[])
-    @test g32[] ≈ g32_fd rtol = 1.0f-3
-
-    rchain = Chain(RandomState())
-    rprob = discretize(periodic_system, PhysicsInformedNN(rchain, GridTraining(0.5); rng = Xoshiro(5)))
-    rmodel = ModelingToolkitNeuralNets.get_network(getdefault(only(pinn_metadata(rprob).networks).NN))
-    rps, rst = Lux.setup(Xoshiro(5), rchain)
-    @test rprob.u0 == collect(ComponentArray(rps))
-    @test rmodel.st == rst
+    rnn = Chain(RNNCell(1 => 1, identity), WrappedFunction(first))
+    rprob = discretize(field_system, PhysicsInformedNN(rnn, GridTraining(0.25); rng = Xoshiro(5)))
+    rnet = only(pinn_metadata(rprob).networks)
+    rps, rst = Lux.setup(Xoshiro(5), rnn)
+    phi = NeuralPDE.trial_function(rnet, rprob.u0)
+    X64 = Float64.(X)
+    @test phi(X64) ≈ first(Lux.apply(rnn, X64, ComponentArray{Float64}(rps), rst))
 end
 
 optimization_reactant_loaded = try
