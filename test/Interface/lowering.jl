@@ -243,6 +243,15 @@ end
     st32 = merge(st, (; layer_1 = merge(st.layer_1, (; k = Float32.(st.layer_1.k)))))
     @test NeuralPDE.trial_function(net, prob.u0)(X) ≈ first(Lux.apply(chain, X, ps, st32))
     @test isfinite(prob.f(prob.u0, prob.p))
+    @test prob.f.adtype isa AutoEnzyme
+    g_default = Ref{typeof(prob.u0)}()
+    solve(
+        prob, Adam(0.001); maxiters = 1, callback = function (state, l)
+            g_default[] = copy(state.grad)
+            return false
+        end
+    )
+    @test g_default[] ≈ ForwardDiff.gradient(w -> prob.f(w, prob.p), prob.u0)
 
     rnn = Chain(RNNCell(1 => 1, identity), WrappedFunction(first))
     rprob = discretize(field_system, PhysicsInformedNN(rnn, GridTraining(0.25); rng = Xoshiro(5)))
