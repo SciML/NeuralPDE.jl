@@ -8,12 +8,14 @@
 # dependent-variable calls, so an integrating variable like `τ` in
 # `Integral(τ in [0, t])(x(τ))` would demand a domain. Declare an infinite one for
 # every integrating variable missing one; it is never sampled because integrating
-# variables are bound, not free.
+# variables are bound, not free. Declared collocation axes (`get_ivs`) are excluded
+# so a missing collocation domain is still reported instead of being masked by an
+# infinite domain, and the caller's domain vector is never mutated.
 function SciMLBase.symbolic_discretize(
         pdesys::PDESystem, disc::PhysicsInformedNN; checks = true
     )
     expanded, packing = expand_array_arguments(pdesys)
-    _declare_integral_variables(expanded)
+    expanded = _declare_integral_variables(expanded)
     _check_grid_spacing(disc, packing)
     return task_local_storage(_PACKING_TLS, packing) do
         invoke(
@@ -56,7 +58,7 @@ end
 
 function _declare_integral_variables(pdesys)
     dom = get_domain(pdesys)
-    dom isa AbstractVector || return
+    dom isa AbstractVector || return pdesys
     have = Any[]
     for d in dom
         vars = unwrap(d.variables)
@@ -66,16 +68,23 @@ function _declare_integral_variables(pdesys)
             push!(have, vars)
         end
     end
+    declared = Any[unwrap(iv) for iv in get_ivs(pdesys)]
     dvops = Any[operation(unwrap(dv)) for dv in get_dvs(pdesys)]
+    extra = Any[]
     for eqs in (get_eqs(pdesys), get_bcs(pdesys)), eq in eqs,
             side in (eq isa Equation ? (eq.lhs, eq.rhs) : (eq,))
         for v in _collect_integral_vars!(Any[], unwrap(side), dvops)
             any(x -> isequal(x, v), have) && continue
-            push!(dom, wrap(v) ∈ DomainSets.Interval(-Inf, Inf))
+            any(x -> isequal(x, v), declared) && continue
+            push!(extra, wrap(v) ∈ DomainSets.Interval(-Inf, Inf))
             push!(have, v)
         end
     end
-    return nothing
+    isempty(extra) && return pdesys
+    return _rebuild_pdesys(
+        pdesys, get_eqs(pdesys), get_bcs(pdesys), vcat(dom, extra),
+        get_ivs(pdesys), get_dvs(pdesys), getfield(pdesys, :analytic)
+    )
 end
 
 """

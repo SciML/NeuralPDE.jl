@@ -214,6 +214,31 @@ end
     end
 end
 
+@testset "missing collocation domain with integral binding same symbol" begin
+    Iy = Integral(y in DomainSets.ClosedInterval(0.0, 1.0))
+    missing_eqs = [Dxx(u(x, y)) + Dyy(u(x, y)) ~ 0.0, Iy(u(x, 2y)) ~ 0.0]
+    missing_bcs = [u(0.0, y) ~ 0.0, u(1.0, y) ~ 0.0]
+    partial_domains = [x ∈ Interval(0.0, 1.0)]
+    domains_snapshot = copy(partial_domains)
+    @named missing_dom_sys = PDESystem(
+        missing_eqs, missing_bcs, partial_domains, [x, y], [u(x, y)]
+    )
+    for strat in (GridTraining(0.5), StochasticTraining(4))
+        d = PhysicsInformedNN(chain, strat; rng = Xoshiro(1))
+        err = try
+            symbolic_discretize(missing_dom_sys, d)
+            nothing
+        catch e
+            e
+        end
+        @test err !== nothing
+        @test !(err isa InexactError)
+        @test occursin("y", sprint(showerror, err))
+    end
+    @test length(partial_domains) == length(domains_snapshot)
+    @test isequal(partial_domains, domains_snapshot)
+end
+
 optimization_reactant_loaded = try
     @eval using OptimizationReactant
     # the package can load without a functional XLA backend (e.g. 32-bit
