@@ -21,6 +21,10 @@ discretizer lowers the `PDESystem` through the same residual `System` as
 [`PhysicsInformedNN`](@ref), and each residual cost becomes a Gaussian likelihood
 over its collocation batch for AdvancedHMC sampling.
 
+Supply per-variable observation matrices through `BayesianPINN(...; dataset = ...)`
+to condition the posterior on measured values. The sampler compares those values
+to the network predictions at the supplied coordinates using `l2std`.
+
 ```@docs
 NeuralPDE.BayesianPINN
 SciMLBase.symbolic_discretize(::PDESystem, ::NeuralPDE.BayesianPINN)

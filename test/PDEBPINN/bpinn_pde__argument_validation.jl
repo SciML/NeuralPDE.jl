@@ -16,18 +16,17 @@ using MonteCarloMeasurements: nparticles
     disc = BayesianPINN(
         chain, GridTraining(0.5); dataset = ([data], nothing), rng = Xoshiro(1)
     )
-    D = Dict(Dt(u(t)) => Symbolics.variable(:diff_u))
     function fit(; draw_samples = 12, kwargs...)
         Random.seed!(1)
         return ahmc_bayesian_pinn_pde(
             sys, disc; pretrain_iters = 0, draw_samples, saveats = [0.5],
-            Dict_differentials = D, kwargs...
+            kwargs...
         )
     end
 
     invalid = Any[
         (name, (; name => [σ]))
-            for name in (:phystd, :bcstd, :l2std, :phynewstd)
+            for name in (:phystd, :bcstd, :l2std)
             for σ in (-0.3, 0.0, NaN, Inf)
     ]
     for priorsNNw in ((0.0, -1.0), (0.0, 0.0), (0.0, NaN), (0.0, Inf), (NaN, 1.0), (Inf, 1.0))
@@ -58,17 +57,14 @@ using MonteCarloMeasurements: nparticles
     prob = SciMLBase.discretize(
         sys, PhysicsInformedNN(chain, GridTraining(0.5); rng = Xoshiro(1))
     )
-    md = NeuralPDE.pinn_metadata(prob)
     ext = Base.get_extension(NeuralPDE, :NeuralPDEBPINNExt)
     fns = [(X, θ) -> reshape(θ[1] .* X[1, :] .+ θ[2], 1, :)]
-    quad = ext.build_data_quadrature(sys, D, [data], fns, [2], md)
     θ = [0.5, 0.25]
     for σ in (-0.3, 0.0, NaN, Inf)
         target = ext.PDELogTargetDensity(
             2, prob, (), Float64[], [MvNormal(zeros(2), I)], 0,
-            [data], [σ], fns, [2], Float64[], nothing, nothing
+            [data], [σ], fns, [2]
         )
         @test ext.L2LossData(target, θ) == -Inf
-        @test quad(θ, [σ]) == -Inf
     end
 end

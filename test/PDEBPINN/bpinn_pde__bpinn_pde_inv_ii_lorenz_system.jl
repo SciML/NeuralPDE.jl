@@ -53,7 +53,7 @@ using Test
 
     # The synthetic data are generated at σ = 10 with 5% multiplicative
     # noise. The recovery window below is ±30% of the truth — six times the
-    # relative noise scale, wide for a 50-draw run, but it excludes this
+    # relative noise scale, and it excludes this
     # prior mean (which is also the sampler start), so passing requires the
     # posterior to move toward the data-generating value.
     σ_prior = Normal(14.0, 2)
@@ -65,7 +65,7 @@ using Test
     sol1 = ahmc_bayesian_pinn_pde(
         pde_system,
         discretization;
-        draw_samples = 50,
+        draw_samples = 250,
         bcstd = [0.3, 0.3, 0.3],
         phystd = [0.1, 0.1, 0.1],
         l2std = [1, 1, 1],

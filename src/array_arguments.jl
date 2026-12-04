@@ -159,10 +159,6 @@ function _expand_call_arguments(args, ops)
     return out
 end
 
-# Rewrite the dependent-variable calls inside `ex` to their packed scalar form, so a user
-# expression written with `u(x)` matches the equations of the expanded system.
-expand_array_calls(ex, pdesys) = _rewrite_ex(ex, _depvar_ops(pdesys))
-
 function _rewrite_piece(eq::Equation, ops)
     return _rewrite_ex(eq.lhs, ops) ~ _rewrite_ex(eq.rhs, ops)
 end

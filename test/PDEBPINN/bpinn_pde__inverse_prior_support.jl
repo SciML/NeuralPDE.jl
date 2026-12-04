@@ -76,8 +76,7 @@ end
     fns = [observed(symbolic_container(prob), b.residual) for b in md.blocks]
     priors = Distributions.Distribution[MvNormal(zeros(1), I), LogNormal(0.0, 1.0)]
     target = ext.PDELogTargetDensity(
-        2, prob, fns, stds, priors, 1, nothing, Float64[], (), [1],
-        Float64[], nothing, nothing
+        2, prob, fns, stds, priors, 1, nothing, Float64[], (), [1]
     )
     density(θ) = LogDensityProblems.logdensity(target, θ)
     @test isfinite(density([0.5, 1.0]))

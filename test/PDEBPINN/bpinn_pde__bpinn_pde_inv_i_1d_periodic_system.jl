@@ -20,6 +20,7 @@ using Test
     chainl = Lux.Chain(Lux.Dense(1, 6, tanh), Lux.Dense(6, 6, tanh), Lux.Dense(6, 1))
     initl, st = Lux.setup(Random.default_rng(), chainl)
 
+    p0 = 5.5
     @named pde_system = PDESystem(
         eqs,
         bcs,
@@ -27,7 +28,7 @@ using Test
         [t],
         [u(t)],
         [p],
-        initial_conditions = Dict([p => 4.0])
+        initial_conditions = Dict(p => p0)
     )
 
     analytic_sol_func1(u0, t) = u0 + sinpi(2t) / (2π)
@@ -63,6 +64,7 @@ using Test
         u_real = [analytic_sol_func1(0.0, t) for t in ts]
         u_predict = pmean(sol1.ensemblesol[1])
 
+        @test !isapprox(p0, param; rtol = 0.1)
         @test mean(abs, u_predict .- u_real) < 8.0e-2
         @test sol1.estimated_de_params[1] ≈ param rtol = 0.1
     end
