@@ -2,13 +2,13 @@ using Lux, Reactant, Random, Statistics, Enzyme, MLUtils, ConcreteStructs, Print
 
 f_vec(xy) = -sin.(π .* xy[1, :]) .* sin.(π .* xy[2, :])
 
-struct PINN_Poisson{U,P,Q} <: AbstractLuxContainerLayer{(:u, :p, :q)}
+struct PINN_Poisson{U, P, Q} <: AbstractLuxContainerLayer{(:u, :p, :q)}
     u::U
     p::P
     q::Q
 end
 
-function create_mlp(act, hidden_dims, in_dims=2)
+function create_mlp(act, hidden_dims, in_dims = 2)
     return Chain(
         Dense(in_dims => hidden_dims, act),
         Dense(hidden_dims => hidden_dims, act),
@@ -17,7 +17,7 @@ function create_mlp(act, hidden_dims, in_dims=2)
     )
 end
 
-function PINN_Poisson(; hidden_dims::Int=128)
+function PINN_Poisson(; hidden_dims::Int = 128)
     return PINN_Poisson(
         create_mlp(Lux.swish, hidden_dims),
         create_mlp(Lux.swish, hidden_dims),
@@ -29,7 +29,7 @@ function (pinn::PINN_Poisson)(xy, ps, st)
     u, st_u = Lux.apply(pinn.u, xy, ps.u, st.u)
     p, st_p = Lux.apply(pinn.p, xy, ps.p, st.p)
     q, st_q = Lux.apply(pinn.q, xy, ps.q, st.q)
-    return (u=u, p=p, q=q), merge(st, (u=st_u, p=st_p, q=st_q))
+    return (u = u, p = p, q = q), merge(st, (u = st_u, p = st_p, q = st_q))
 end
 
 analytical_solution_poisson(x, y) = (sin(pi * x) * sin(pi * y)) / (2pi^2)
@@ -38,7 +38,7 @@ analytical_solution_poisson(xy_batch) = analytical_solution_poisson.(xy_batch[1,
 @views function poisson_residual(p_net::StatefulLuxLayer, q_net::StatefulLuxLayer, xy_batch::AbstractArray, output_span)
     dpdx_norm = Enzyme.gradient(Enzyme.Reverse, (x) -> sum(p_net(x)), xy_batch)[1][1:1, :]
     dqdy_norm = Enzyme.gradient(Enzyme.Reverse, (x) -> sum(q_net(x)), xy_batch)[1][2:2, :]
-    
+
     laplacian = dpdx_norm .+ dqdy_norm
     forcing = reshape(f_vec(xy_batch), 1, :) ./ output_span
     return laplacian .- forcing, forcing, laplacian
@@ -78,7 +78,7 @@ function loss_function(model, ps, st, (xy_pde, target_data_normalized, xy_bc, ta
     q_net = StatefulLuxLayer{true}(model.q, ps.q, st.q)
 
     physics_loss, mean_abs_f, mean_abs_dpdx_dqdy = physics_loss_function(u_net, p_net, q_net, xy_pde, output_span)
-    
+
     data_loss = mse_loss_function(u_net, target_data_normalized, xy_pde)
     bc_loss = mse_loss_function(u_net, target_bc_normalized, xy_bc)
 
@@ -91,32 +91,32 @@ function loss_function(model, ps, st, (xy_pde, target_data_normalized, xy_bc, ta
     updated_st_u = u_net.st
     updated_st_p = p_net.st
     updated_st_q = q_net.st
-    updated_st_overall = merge(st, (u=updated_st_u, p=updated_st_p, q=updated_st_q))
+    updated_st_overall = merge(st, (u = updated_st_u, p = updated_st_p, q = updated_st_q))
 
     return (
         total_loss,
         updated_st_overall,
-        (; physics_loss, data_loss, bc_loss, mean_abs_f, mean_abs_dpdx_dqdy)
+        (; physics_loss, data_loss, bc_loss, mean_abs_f, mean_abs_dpdx_dqdy),
     )
 end
 
-function run_poisson(; maxiters=50_000, hidden_dims=128, grid_len=64, bc_len=256, batchsize=128, plot=true)
+function run_poisson(; maxiters = 50_000, hidden_dims = 128, grid_len = 64, bc_len = 256, batchsize = 128, plot = true)
     rng = Random.default_rng()
     Random.seed!(rng, 0)
 
     pinn_poisson = PINN_Poisson(; hidden_dims)
-    to_device = reactant_device(; force=true)
+    to_device = reactant_device(; force = true)
     ps_poisson, st_poisson = Lux.setup(rng, pinn_poisson) |> to_device
 
-    grid_x = range(0.0f0, 1.0f0; length=grid_len)
-    grid_y = range(0.0f0, 1.0f0; length=grid_len)
+    grid_x = range(0.0f0, 1.0f0; length = grid_len)
+    grid_y = range(0.0f0, 1.0f0; length = grid_len)
     xy_pde_pts = stack([[elem...] for elem in vec(collect(Iterators.product(grid_x, grid_y)))])
 
     target_data_values = analytical_solution_poisson(xy_pde_pts)
     target_data_values = reshape(target_data_values, 1, :)
 
-    x_bc_scalar = collect(range(0.0f0, 1.0f0; length=bc_len))
-    y_bc_scalar = collect(range(0.0f0, 1.0f0; length=bc_len))
+    x_bc_scalar = collect(range(0.0f0, 1.0f0; length = bc_len))
+    y_bc_scalar = collect(range(0.0f0, 1.0f0; length = bc_len))
 
     xy_bc_points = hcat(
         [zeros(Float32, bc_len)'; y_bc_scalar'],
@@ -142,14 +142,14 @@ function run_poisson(; maxiters=50_000, hidden_dims=128, grid_len=64, bc_len=256
     lr = i -> i < 10000 ? 0.001f0 : (i < 30000 ? 0.0001f0 : 0.00001f0)
 
     bc_dataloader = MLUtils.DataLoader(
-        (xy_bc_points, target_bc_values_normalized); batchsize=batchsize, shuffle=true, partial=false
+        (xy_bc_points, target_bc_values_normalized); batchsize = batchsize, shuffle = true, partial = false
     ) |> to_device
     pde_dataloader = MLUtils.DataLoader(
-        (xy_pde_pts, target_data_values_normalized); batchsize=batchsize, shuffle=true, partial=false
+        (xy_pde_pts, target_data_values_normalized); batchsize = batchsize, shuffle = true, partial = false
     ) |> to_device
 
     total_loss_tracker, physics_loss_tracker, data_loss_tracker, bc_loss_tracker, mean_abs_f_tracker, mean_abs_dpdx_dqdy_tracker = ntuple(
-        _ -> OnlineStats.CircBuff(Float32, 32; rev=true), 6
+        _ -> OnlineStats.CircBuff(Float32, 32; rev = true), 6
     )
 
     batches = zip(Iterators.cycle(pde_dataloader), Iterators.cycle(bc_dataloader))
@@ -165,7 +165,7 @@ function run_poisson(; maxiters=50_000, hidden_dims=128, grid_len=64, bc_len=256
             loss_function,
             data_tuple,
             train_state;
-            return_gradients=Val(false),
+            return_gradients = Val(false),
         )
 
         fit!(total_loss_tracker, Float32(loss))
@@ -202,10 +202,10 @@ function plot_poisson(pinn_poisson, train_state, global_min_output_val, global_m
     u_real_plot = [analytical_solution_poisson(x, y) for x in xs_plot, y in ys_plot]
 
     fig_true = Figure()
-    ax_true = CairoMakie.Axis(fig_true[1, 1]; xlabel="x", ylabel="y", title="True Analytical Solution")
+    ax_true = CairoMakie.Axis(fig_true[1, 1]; xlabel = "x", ylabel = "y", title = "True Analytical Solution")
     CairoMakie.heatmap!(ax_true, xs_plot, ys_plot, u_real_plot)
-    CairoMakie.contour!(ax_true, xs_plot, ys_plot, u_real_plot; levels=10, linewidth=2, color=:black)
-    Colorbar(fig_true[1, 2]; limits=extrema(u_real_plot), label="True u")
+    CairoMakie.contour!(ax_true, xs_plot, ys_plot, u_real_plot; levels = 10, linewidth = 2, color = :black)
+    Colorbar(fig_true[1, 2]; limits = extrema(u_real_plot), label = "True u")
     display(fig_true)
 
     cdev = cpu_device()
@@ -226,27 +226,27 @@ function plot_poisson(pinn_poisson, train_state, global_min_output_val, global_m
     u_pred_plot = (u_pred_plot_normalized .* (global_max_output_val - global_min_output_val)) .+ global_min_output_val
 
     fig_trained = Figure()
-    ax_trained = CairoMakie.Axis(fig_trained[1, 1]; xlabel="x", ylabel="y", title="Trained Solution")
+    ax_trained = CairoMakie.Axis(fig_trained[1, 1]; xlabel = "x", ylabel = "y", title = "Trained Solution")
     CairoMakie.heatmap!(ax_trained, xs_plot, ys_plot, u_pred_plot)
-    CairoMakie.contour!(ax_trained, xs_plot, ys_plot, u_pred_plot; levels=10, linewidth=2, color=:black)
-    CairoMakie.Colorbar(fig_trained[1, 2]; limits=extrema(u_pred_plot), label="Predicted u")
+    CairoMakie.contour!(ax_trained, xs_plot, ys_plot, u_pred_plot; levels = 10, linewidth = 2, color = :black)
+    CairoMakie.Colorbar(fig_trained[1, 2]; limits = extrema(u_pred_plot), label = "Predicted u")
     display(fig_trained)
 
     u_real_plot_final = [analytical_solution_poisson(x, y) for x in xs_plot, y in ys_plot]
     abs_error_plot = abs.(u_pred_plot .- u_real_plot_final)
 
     fig_error = Figure()
-    ax_error = CairoMakie.Axis(fig_error[1, 1]; xlabel="x", ylabel="y", title="Absolute Error")
-    CairoMakie.heatmap!(ax_error, xs_plot, ys_plot, abs_error_plot, colorrange=(0, maximum(abs_error_plot)))
-    CairoMakie.Colorbar(fig_error[1, 2]; limits=(0, maximum(abs_error_plot)), label="Absolute Error")
+    ax_error = CairoMakie.Axis(fig_error[1, 1]; xlabel = "x", ylabel = "y", title = "Absolute Error")
+    CairoMakie.heatmap!(ax_error, xs_plot, ys_plot, abs_error_plot, colorrange = (0, maximum(abs_error_plot)))
+    CairoMakie.Colorbar(fig_error[1, 2]; limits = (0, maximum(abs_error_plot)), label = "Absolute Error")
     display(fig_error)
 
-    println("Maximum Absolute Error: ", maximum(abs_error_plot))
+    return println("Maximum Absolute Error: ", maximum(abs_error_plot))
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
     if ARGS == ["--smoke-test"]
-        state = run_poisson(; maxiters=2, hidden_dims=4, grid_len=4, bc_len=4, batchsize=4, plot=false)
+        state = run_poisson(; maxiters = 2, hidden_dims = 4, grid_len = 4, bc_len = 4, batchsize = 4, plot = false)
         @assert state.step == 2
     else
         run_poisson()
