@@ -233,19 +233,18 @@ function inference(samples, md, saveats, numensemble, ℓπ)
     ranges, ivs = _saveat_grid(md, saveats)
     nets = unique_networks(md.networks)
     ninv = ℓπ.extraparams
-    samples = samples[(end - numensemble + 1):end]
-    nnparams = length(samples[1]) - ninv
-    estimnnparams = [Particles(reduce(hcat, samples)[i, :]) for i in 1:nnparams]
+    samplesn = reduce(hcat, samples[(end - numensemble + 1):end])
+    nnparams = size(samplesn, 1) - ninv
+    estimnnparams = [Particles(samplesn[i, :]) for i in 1:nnparams]
     estimated_params = if ninv == 0
         [nothing]
     else
-        [Particles(reduce(hcat, samples)[i, :]) for i in (nnparams + 1):(nnparams + ninv)]
+        [Particles(samplesn[i, :]) for i in (nnparams + 1):size(samplesn, 1)]
     end
 
     ensemblecurves = []
     timepoints = []
     offsets = _net_offsets(ℓπ.net_lengths)
-    samplesn = reduce(hcat, samples)
     for net in md.networks
         arg_grids = [
             begin
@@ -259,8 +258,9 @@ function inference(samples, md, saveats, numensemble, ℓπ)
         net_idx = findfirst(n -> isequal(unwrap(n.θ), unwrap(net.θ)), nets)
         Φ = ℓπ.network_fns[net_idx]
         k = net.output
+        rows = (offsets[net_idx] + 1):offsets[net_idx + 1]
         preds = [
-            Φ(tp, samplesn[:, i][(offsets[net_idx] + 1):offsets[net_idx + 1]])[k:k, :]
+            Φ(tp, samplesn[rows, i])[k:k, :]
                 for i in axes(samplesn, 2)
         ]
         push!(ensemblecurves, Particles(reduce(vcat, preds)))
@@ -273,7 +273,7 @@ function inference(samples, md, saveats, numensemble, ℓπ)
 end
 
 function _initial_coefficient(value, prior, parameter)
-    isfinite(value) && isfinite(logpdf(prior, value)) && return value
+    value !== nothing && isfinite(value) && isfinite(logpdf(prior, value)) && return value
     candidate = Float64(quantile(prior, 0.5))
     isfinite(candidate) && isfinite(logpdf(prior, candidate)) && return candidate
     throw(
@@ -325,10 +325,11 @@ matching the system independent variables in order.
 * `phystd`: noise std of each PDE residual batch.
 * `l2std`: one observation noise standard deviation per dependent variable.
 * `priorsNNw`: `(mean, std)` of the isotropic Normal prior on network weights.
-* `param`: prior distributions of estimated PDE parameters (`param_estim = true`).
-  Each coefficient starts at its discretized initial value if both the value and its
-  prior log density are finite, and otherwise at a finite prior median with finite
-  prior log density.
+* `param`: prior distributions in the order of the estimated `PDESystem` parameters
+  (`param_estim = true`). The optimization problem is initialized at the prior median
+  for coefficients with no model initial value. The sampler also uses the prior
+  median if a supplied value or its prior log density is nonfinite. Each fallback
+  median must be finite with finite prior log density.
 * `nchains`: number of MCMC chains.
 * `Kernel`, `Adaptorkwargs`, `Integratorkwargs`: AdvancedHMC sampling controls.
 * `saveats`: grid spacing per independent variable for the ensemble solution.
@@ -389,7 +390,31 @@ function NeuralPDE.ahmc_bayesian_pinn_pde(
         _check_noise_scales(l2std, "l2std")
     end
 
-    prob = SciMLBase.discretize(pde_system, pinn; adtype = AutoForwardDiff())
+    ninv = length(param)
+    if pinn.param_estim && isempty(param)
+        throw(
+            ArgumentError(
+                "`param` must contain prior distributions for the estimated PDE \
+                parameters when `param_estim = true`."
+            )
+        )
+    end
+    ps = pinn.param_estim ? get_ps(pde_system) : ()
+    ps isa SciMLBase.NullParameters && (ps = ())
+    ninv == length(ps) || error(
+        "`param` length $ninv does not match number of estimated PDE parameters $(length(ps))"
+    )
+    p = if pinn.param_estim
+        ics = initial_conditions(pde_system)
+        [
+            coefficient => _initial_coefficient(nothing, prior, coefficient)
+                for (coefficient, prior) in zip(ps, param)
+                if !haskey(ics, coefficient) && !hasdefault(coefficient)
+        ]
+    else
+        ()
+    end
+    prob = SciMLBase.discretize(pde_system, pinn; adtype = AutoForwardDiff(), p)
     md = pinn_metadata(prob)
     # `md.pdesys` is the system that was discretized, with array arguments expanded to
     # their components; datasets are laid out against it.
@@ -400,14 +425,7 @@ function NeuralPDE.ahmc_bayesian_pinn_pde(
     _validate_observational_dataset(dataset_bc, n_depvars, n_ivs, "dataset_bc")
     dataset = _merge_dataset(dataset_pde, dataset_bc)
 
-    if pinn.param_estim && isempty(param)
-        throw(
-            ArgumentError(
-                "`param` must contain prior distributions for the estimated PDE \
-                parameters when `param_estim = true`."
-            )
-        )
-    elseif pinn.param_estim && dataset === nothing
+    if pinn.param_estim && dataset === nothing
         throw(
             ArgumentError(
                 "`dataset` must be set on the `BayesianPINN` discretization when \
@@ -434,18 +452,14 @@ function NeuralPDE.ahmc_bayesian_pinn_pde(
     end
     net_lengths = Int[length(getdefault(net.θ)) for net in nets]
     n_nn = sum(net_lengths)
-    ninv = length(param)
 
     # OptimizationProblem stores array unknowns as one flat `Vector`.
     initial_θ = collect(Float64, prob.u0)
-    expected = n_nn + (pinn.param_estim ? length(md.ps) : 0)
+    expected = n_nn + ninv
     length(initial_θ) == expected || error(
         "OptimizationProblem u0 length $(length(initial_θ)) does not match expected $expected"
     )
     nparameters = length(initial_θ)
-    ninv == (pinn.param_estim ? length(md.ps) : 0) || error(
-        "`param` length $ninv does not match number of estimated PDE parameters $(length(md.ps))"
-    )
     initial_coefficients = Float64[
         _initial_coefficient(initial_θ[n_nn + i], param[i], md.ps[i]) for i in 1:ninv
     ]

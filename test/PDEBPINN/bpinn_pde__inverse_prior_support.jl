@@ -15,11 +15,11 @@ end
     @parameters x t k
     @variables u(..)
     prior = Beta(2, 2)
-    for (k0, pretrain_iters) in ((0.25, 0), (2.0, 3))
+    for (k0, pretrain_iters) in ((0.25, 0), (2.0, 3), (nothing, 0), (nothing, 3))
         @named sys = PDESystem(
             Differential(t)(u(x, t)) ~ k * x, [u(x, 0.0) ~ 0.0],
             [x ∈ Interval(0.0, 1.0), t ∈ Interval(0.0, 1.0)], [x, t], [u(x, t)],
-            [k]; initial_conditions = Dict(k => k0)
+            [k]; initial_conditions = k0 === nothing ? Dict() : Dict(k => k0)
         )
         data = [0.05 0.5 0.2; 0.12 0.8 0.3]
         disc = BayesianPINN(
@@ -39,7 +39,7 @@ end
         @test length(coefficients) == 12
         @test 0 < minimum(coefficients) <= maximum(coefficients) < 1
         @test all(isfinite, logpdf.(prior, coefficients))
-        if iszero(pretrain_iters)
+        if k0 === 0.25
             @test_throws "`phystd`" fit([0.0])
             # An infinite observation passes the argument checks and is caught by the
             # check on the starting density.
