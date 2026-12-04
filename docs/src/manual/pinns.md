@@ -181,6 +181,26 @@ needs no domain of its own; the bounds may depend on the free independent variab
 variables are appended to the network input, so shifted arguments (`u(t - τ)`),
 inner derivatives (`Differential(τ)(u(τ))`) and nested `Integral` terms work as well.
 
+The same row-stacking applies outside integrals: dependent-variable calls with general
+scalar arguments (`u(t, x + 1)`, `u(2x)`, `u(t, 1 - x)`, including nested forms) lower
+through [`nn_vcat`](@ref NeuralPDE.nn_vcat) so each argument becomes a `1 × n` row of the
+network input, evaluated at the collocation points of the declared independent variables
+(`u(t, x + 1)` is evaluated at the shifted points, which may leave the declared interval
+of `x`). Such an argument needs no domain of its own: an infinite one is declared for the
+discretization only, the `PDESystem` you pass in is never modified, and a declared
+independent variable without a domain is still reported as missing.
+
+Derivatives of general calls follow the plain-call convention of the finite-difference
+backend: the shift of `Differential(x)` translates every argument that contains `x`
+(`Dx(u(2x))` shifts `2x`) and also a literal in the slot of `x`, as for the boundary
+derivative `Dx(u(1.0))`. Writing ``∂_k u`` for the derivative of `u(x, y)` with respect to
+its ``k``-th argument, `Dx(u(0.0, 2x))` is ``∂_1 u + 2 ∂_2 u`` at ``(0, 2x)``, the same value
+as when the domain of `2x` is declared explicitly, and `Dx(u(0.0, 2y))` is the boundary
+derivative ``∂_1 u`` at ``(0, 2y)``. It is not the derivative of the map `x ↦ u(0.0, 2x)`
+with the literal held fixed. Inside an `Integral` integrand the literals follow the same
+convention:
+`Integral(τ in Interval(0, 1))(Dx(u(0.0, 2τ)))` integrates ``∂u/∂x`` at ``x = 0``.
+
 The quadrature rule is fixed-node only so the lowered term is a static array
 expression (Reactant compatible); it defaults to `Integrals.GaussLegendre`, inherits
 `quadrature_alg` from `QuadratureTraining`, and can be set explicitly with the
