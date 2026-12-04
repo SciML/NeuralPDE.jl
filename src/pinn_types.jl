@@ -267,15 +267,18 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
 * `init_params`: initial network parameters as a flat vector, a Lux parameter
   `NamedTuple` or a `ComponentArray` (one network), or a vector of those (one per
   network). Defaults to `Lux.initialparameters` with `rng`.
-* `rng`: the random number generator used to construct two owned generators, one
-  frozen for initial parameters and one that advances with collocation sampling.
+* `rng`: the random number generator used to construct owned generators for initial
+  parameters and stochastic collocation. Built-in QMC sampling uses a separate
+  `Xoshiro` stream initialized from the collocation seed at construction.
   Each seed uses two scalar `Float64` draws when available. Otherwise, construction
-  uses a scalar `UInt64` draw or a batch of two `Float64` draws.
-  A copyable `rng` retains its algorithm (for example, a `StableRNG` stays a `StableRNG`).
+  uses a scalar `UInt64` draw, a batch of two `Float64` draws, or a batch of three
+  `Float32` draws, in that order.
+  A copyable `rng` retains its algorithm for initialization and stochastic training
+  (for example, a `StableRNG` stays a `StableRNG`).
   Each copy is reseeded when supported. Copyable generators without reseeding use
   snapshots after each seed draw or batch.
   A generator such as `RandomDevice` that does not support copying supplies seeds for
-  two `Xoshiro` generators. RNG types can signal an unsupported `copy(rng)` or
+  `Xoshiro` generators. RNG types can signal an unsupported `copy(rng)` or
   `Random.seed!(rng, seed)` by leaving the method undefined or throwing a `MethodError`
   for that exact call. Other errors propagate.
 * `derivative`: the [`AbstractDerivativeLowering`](@ref) used for `Differential`
@@ -305,9 +308,9 @@ produces the same initial parameters (`u0`) as `discretize(pdesys, disc)` alone.
 
 Pass a seeded `rng` (for example `Xoshiro(seed)`) to reproduce the initial parameters
 and collocation points drawn from the owned generators. A `StableRNG(seed)` from
-StableRNGs.jl keeps the RNG stream stable across Julia versions. The default
-`Random.default_rng()` supplies fresh seeds to each discretization. Seeding the
-global generator before construction reproduces those seeds.
+StableRNGs.jl keeps the initialization and stochastic sampling streams stable across
+Julia versions. `Random.default_rng()` supplies fresh seeds to each discretization by
+default. Seeding that generator before construction reproduces those seeds.
 
 ## Example
 
@@ -332,6 +335,7 @@ sol = solve(prob, Adam(0.01); maxiters = 1000)
     init_params
     rng <: AbstractRNG
     init_rng <: AbstractRNG
+    qmc_rng::Union{Nothing, Random.Xoshiro}
     rng_lock::ReentrantLock
     derivative <: AbstractDerivativeLowering
     param_estim::Bool
@@ -355,15 +359,17 @@ function PhysicsInformedNN(
     _check_integral_alg(integral_alg)
     chain = chain isa AbstractArray ? map(_to_lux, chain) : _to_lux(chain)
     init_rng = _owned_rng(rng)
-    rng = _owned_rng(rng)
+    sampling_seed = _rng_seed(rng)
+    rng = _owned_rng(rng, sampling_seed)
+    qmc_rng = strategy isa QuasiRandomTraining{<:_BuiltinQMCSampler} ?
+        Random.Xoshiro(sampling_seed) : nothing
     return PhysicsInformedNN(
-        chain, strategy, init_params, rng, init_rng, ReentrantLock(), derivative,
+        chain, strategy, init_params, rng, init_rng, qmc_rng, ReentrantLock(), derivative,
         param_estim, additional_loss, boundary_policy, integral_alg, eval_points
     )
 end
 
-function _owned_rng(rng::AbstractRNG)
-    seed = _rng_seed(rng)
+function _owned_rng(rng::AbstractRNG, seed = _rng_seed(rng))
     owned = try
         copy(rng)
     catch err
@@ -382,46 +388,66 @@ end
 
 struct _UnseedableRNG <: AbstractRNG end
 
-function _rng_seed(rng)
-    draw = _try_scalar_seed_draw(rng)
-    if draw === nothing
-        seed = _try_scalar_seed_draw(rng, UInt64)
-        seed === nothing || return something(seed)
-        first_draw, second_draw = rand(rng, Float64, 2)
-    else
-        first_draw, second_draw = something(draw), rand(rng)
-    end
+function _seed_from_float64(first_draw, second_draw)
     high = floor(UInt64, first_draw * 2.0^32)
     low = floor(UInt64, second_draw * 2.0^32)
     return (high << 32) | low
 end
 
-Base.@noinline _scalar_seed_draw(rng, args...) = rand(rng, args...)
+function _rng_seed(rng)
+    draw = _try_seed_draw(rng)
+    draw === nothing || return _seed_from_float64(something(draw), rand(rng))
+    seed = _try_seed_draw(rng, UInt64)
+    seed === nothing || return something(seed)
+    batch = _try_seed_draw(rng, Float64, 2)
+    batch === nothing || return _seed_from_float64(something(batch)...)
+    high, middle, low = map(x -> floor(UInt64, ldexp(x, 24)), rand(rng, Float32, 3))
+    return (high << 40) | (middle << 16) | (low >> 8)
+end
 
-function _try_scalar_seed_draw(rng, args...)
+Base.@noinline _seed_draw(rng, args...) = rand(rng, args...)
+
+function _try_seed_draw(rng, args...)
     try
-        return Some(_scalar_seed_draw(rng, args...))
+        return Some(_seed_draw(rng, args...))
     catch err
         err isa MethodError && err.args isa Tuple && !isempty(err.args) &&
             (first(err.args) === rng || first(err.args) === typeof(rng)) || rethrow()
-        _generic_scalar_draw(typeof(rng), args...) || rethrow()
+        _generic_seed_draw(typeof(rng), args...) || rethrow()
         frames = _seed_draw_frames(catch_backtrace())
-        _missing_scalar_draw(err, frames, args...) || rethrow()
+        _missing_seed_draw(err, frames, args...) || rethrow()
         return nothing
     end
 end
 
-function _generic_scalar_draw(R)
+function _generic_seed_draw(R)
     return _same_draw_method(rand, Tuple{R}, Tuple{_UnseedableRNG}) &&
-        _generic_scalar_draw(R, Float64)
+        _generic_seed_draw(R, Float64)
 end
 
-function _generic_scalar_draw(R, ::Type{T}) where {T}
+function _generic_seed_draw(R, ::Type{T}) where {T}
     U = _UnseedableRNG
-    _same_draw_method(rand, Tuple{R, Type{T}}, Tuple{U, Type{T}}) || return false
-    _same_draw_method(Random.Sampler, Tuple{R, Type{T}, Val{1}}, Tuple{U, Type{T}, Val{1}}) || return false
-    _same_draw_method(Random.Sampler, Tuple{Type{R}, Type{T}, Val{1}}, Tuple{Type{U}, Type{T}, Val{1}}) || return false
-    S = typeof(Random.Sampler(U, T, Val(1)))
+    return _same_draw_method(rand, Tuple{R, Type{T}}, Tuple{U, Type{T}}) &&
+        _generic_sampler(R, T, Val(1))
+end
+
+function _generic_seed_draw(R, ::Type{T}, ::Int) where {T}
+    U = _UnseedableRNG
+    A = Vector{T}
+    _same_draw_method(rand, Tuple{R, Type{T}, Int}, Tuple{U, Type{T}, Int}) || return false
+    _same_draw_method(rand, Tuple{R, Type{T}, Dims{1}}, Tuple{U, Type{T}, Dims{1}}) || return false
+    _same_draw_method(Random.rand!, Tuple{R, A, Type{T}}, Tuple{U, A, Type{T}}) || return false
+    _same_draw_method(Random.Sampler, Tuple{R, Type{T}}, Tuple{U, Type{T}}) || return false
+    _generic_sampler(R, T, Val(Inf)) || return false
+    S = typeof(Random.Sampler(U, T, Val(Inf)))
+    return _same_draw_method(Random.rand!, Tuple{R, A, S}, Tuple{U, A, S})
+end
+
+function _generic_sampler(R, ::Type{T}, repetition::V) where {T, V}
+    U = _UnseedableRNG
+    _same_draw_method(Random.Sampler, Tuple{R, Type{T}, V}, Tuple{U, Type{T}, V}) || return false
+    _same_draw_method(Random.Sampler, Tuple{Type{R}, Type{T}, V}, Tuple{Type{U}, Type{T}, V}) || return false
+    S = typeof(Random.Sampler(U, T, repetition))
     return _same_draw_method(rand, Tuple{R, S}, Tuple{U, S})
 end
 
@@ -429,9 +455,9 @@ function _same_draw_method(f, actual, baseline)
     return hasmethod(f, actual) && which(f, actual) === which(f, baseline)
 end
 
-function _missing_scalar_draw(err, frames, args...)
+function _missing_seed_draw(err, frames, args...)
     try
-        _scalar_seed_draw(_UnseedableRNG(), args...)
+        _seed_draw(_UnseedableRNG(), args...)
     catch fallback
         # The generic Random call chain can fail at an internal primitive or sampler.
         # Match that chain so a missing method inside a custom draw still propagates.
@@ -442,7 +468,7 @@ function _missing_scalar_draw(err, frames, args...)
 end
 
 function _seed_draw_frames(backtrace)
-    frames = Iterators.takewhile(frame -> frame.func !== :_scalar_seed_draw, stacktrace(backtrace))
+    frames = Iterators.takewhile(frame -> frame.func !== :_seed_draw, stacktrace(backtrace))
     return [(frame.func, frame.file, frame.line) for frame in frames]
 end
 

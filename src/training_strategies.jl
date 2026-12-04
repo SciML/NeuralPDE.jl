@@ -137,9 +137,11 @@ that accelerate the convergence in high dimensional spaces over pure random sequ
   (by default, it equals `points`),
 * `sampling_alg`: the quasi-Monte Carlo sampling algorithm. For PDEs, built-in samplers
   and randomizations use their configured generators for initial points and ordinary
-  resampling. A default task RNG uses the [`PhysicsInformedNN`](@ref) sampling stream
-  instead. That stream also draws the base `GridSample` points. An explicit `rng`
-  passed to [`resample!`](@ref) supplies every built-in draw.
+  resampling. A default task RNG and the base `GridSample` draw use a separate `Xoshiro`
+  stream seeded at [`PhysicsInformedNN`](@ref) construction.
+  With an explicit `rng` passed to [`resample!`](@ref), a specialized
+  [`NeuralPDE.sample_points`](@ref) method takes precedence and receives that generator.
+  The generic QMC method uses the explicit generator for every built-in draw.
   Custom samplers and randomizations manage their own randomness.
 * `resampling`: whether [`resample!`](@ref) draws a new sample for PDE problems. For the
   ODE solvers, `false` generates `minibatch` samples in advance and selects one of them at
@@ -400,13 +402,15 @@ function collocation_count(strategy::QuasiRandomTraining, kind, ivpos, bounds, p
     return kind == :pde ? strategy.points : strategy.bcs_points
 end
 
+const _QMC_DRAW_KEY = gensym(:qmc_draw)
+
 function sample_points(strategy::QuasiRandomTraining, block::ResidualBlock, rng)
-    return _qmc_points(block, _seed_sampling_alg(strategy.sampling_alg, rng, false))
-end
-
-const _generic_qmc_sample_points = which(sample_points, Tuple{QuasiRandomTraining, ResidualBlock, Any})
-
-function _qmc_points(block::ResidualBlock, alg)
+    draw = get(task_local_storage(), _QMC_DRAW_KEY, nothing)
+    if draw !== nothing && draw.strategy === strategy && draw.block === block && draw.rng === rng
+        alg = _seed_sampling_alg(strategy.sampling_alg, draw.qmc_rng, draw.override)
+    else
+        alg = _seed_sampling_alg(strategy.sampling_alg, rng, false)
+    end
     lb, ub = block.bounds
     X = QuasiMonteCarlo.sample(block.npoints, lb, ub, alg)
     return Matrix{eltype(lb)}(reshape(X, length(lb), block.npoints)), nothing
@@ -418,17 +422,26 @@ const _BuiltinQMCSampler = Union{
     VanDerCorputSample,
 }
 
-# Sampling for `resample!` with an explicit `rng`.
-_sample_points_override(strategy, block, rng) = sample_points(strategy, block, rng)
+function _sample_points_owned(disc, block, rng)
+    qmc_rng = rng === disc.rng ? disc.qmc_rng : rng
+    return _sample_points_with_qmc_rng(disc.strategy, block, rng, qmc_rng, false)
+end
 
-function _sample_points_override(
-        strategy::QuasiRandomTraining{<:_BuiltinQMCSampler}, block::ResidualBlock, rng
+_sample_points_override(strategy, block, rng) =
+    _sample_points_with_qmc_rng(strategy, block, rng, rng, true)
+
+_sample_points_with_qmc_rng(strategy, block, rng, qmc_rng, override) =
+    sample_points(strategy, block, rng)
+
+function _sample_points_with_qmc_rng(
+        strategy::QuasiRandomTraining{<:_BuiltinQMCSampler}, block::ResidualBlock, rng,
+        qmc_rng, override
     )
-    signature = Tuple{typeof(strategy), typeof(block), typeof(rng)}
-    if which(sample_points, signature) !== _generic_qmc_sample_points
-        return sample_points(strategy, block, rng)
+    draw = (; strategy, block, rng, qmc_rng, override)
+    # Ordinary dispatch selects the hook visible in the calling task's world.
+    return task_local_storage(_QMC_DRAW_KEY, draw) do
+        sample_points(strategy, block, rng)
     end
-    return _qmc_points(block, _seed_sampling_alg(strategy.sampling_alg, rng, true))
 end
 
 function _qmc_rng(configured, rng, override)

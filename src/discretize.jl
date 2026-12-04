@@ -449,7 +449,7 @@ function operating_point(md::PINNMetadata, rng)
     lock(md.disc.rng_lock) do
         for b in md.blocks
             b.xs === nothing && continue
-            X, W = sample_points(md.disc.strategy, b, rng)
+            X, W = _sample_points_owned(md.disc, b, rng)
             op[b.xs] = X
             b.w === nothing || (op[b.w] = W)
         end
@@ -489,12 +489,12 @@ resample!(p, md; rng = Xoshiro(seed))
 ```
 
 For `QuasiRandomTraining`, omitting `rng` uses the generator configured on the built-in
-sampler or randomization. If that generator is the default task RNG, the discretization's
-sampling generator supplies the draw. The discretization's generator also draws the base
-`GridSample` points. In the generic QMC path, an explicit `rng` supplies all built-in draws,
-including the base grid and its built-in randomization. Custom samplers and randomizations
-manage their own randomness. With `R = NoRand()`, `SobolSample`, `LatticeRuleSample` and `HaltonSample`
-redraw the same points on every call.
+sampler or randomization. A default task RNG and the base `GridSample` draw use a separate
+`Xoshiro` stream seeded at [`PhysicsInformedNN`](@ref) construction. In the generic QMC
+path, an explicit `rng` supplies all built-in draws, including the base grid and its
+built-in randomization. Custom samplers and randomizations manage their own randomness.
+With `R = NoRand()`, `SobolSample`, `LatticeRuleSample` and `HaltonSample` redraw the same
+points on every call.
 
 !!! warning
 
@@ -511,18 +511,22 @@ function resample!(p, md::PINNMetadata; rng = nothing)
     resamples(md.disc.strategy) || return p
     if rng === nothing
         lock(md.disc.rng_lock) do
-            _resample_blocks!(sample_points, p, sys, md, md.disc.rng)
+            _resample_blocks!(p, sys, md) do block
+                _sample_points_owned(md.disc, block, md.disc.rng)
+            end
         end
     else
-        _resample_blocks!(_sample_points_override, p, sys, md, rng)
+        _resample_blocks!(p, sys, md) do block
+            _sample_points_override(md.disc.strategy, block, rng)
+        end
     end
     return p
 end
 
-function _resample_blocks!(draw, p, sys, md, rng)
+function _resample_blocks!(draw, p, sys, md)
     for b in md.blocks
         b.xs === nothing && continue
-        X, W = draw(md.disc.strategy, b, rng)
+        X, W = draw(b)
         setp(sys, b.xs)(p, _similar_array(getp(sys, b.xs)(p), X))
         if b.w !== nothing
             setp(sys, b.w)(p, _similar_array(getp(sys, b.w)(p), W))

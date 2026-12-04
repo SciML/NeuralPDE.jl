@@ -430,9 +430,16 @@ Random.rand(rng::SeedDrawRNG{:scalar}) = rand(rng.inner)
 Random.rand(rng::SeedDrawRNG{:uint}, ::Type{UInt64}) = rand(rng.inner, UInt64)
 Random.rand(rng::SeedDrawRNG{:broken_scalar}) = rand(rng, Float64)
 Random.rand(rng::SeedDrawRNG{:broken_uint}, ::Type{UInt64}) = rand(rng, UInt128)
-Random.rand(rng::SeedDrawRNG, ::Type{Float32}) = rand(rng.inner, Float32)
-function Random.rand(rng::SeedDrawRNG, ::Type{T}, dims::Dims) where {T <: Union{Float32, Float64}}
-    return rand(rng.inner, T, dims)
+Random.rand(rng::SeedDrawRNG, ::Type{Float32}, dims::Dims) = rand(rng.inner, Float32, dims)
+function Random.rand(
+        rng::Union{SeedDrawRNG{:scalar}, SeedDrawRNG{:uint}, SeedDrawRNG{:batch}},
+        ::Type{Float64}, dims::Dims
+    )
+    return rand(rng.inner, Float64, dims)
+end
+
+function Random.rand!(rng::SeedDrawRNG{:broken_batch}, xs::Vector{Float64}, ::Type{Float64})
+    return rand!(rng, xs, Random.Sampler(rng, Float64))
 end
 
 const Float64SeedSampler = typeof(Random.Sampler(SeedDrawRNG{:batch, false}, Float64, Val(1)))
@@ -485,8 +492,72 @@ end
     @test xs(p1) != initial
 end
 
+@testset "Float32 batch-only PINN RNG" begin
+    layer = Dense(2, 1; use_bias = false, init_weight = (rng, dims...) -> rand(rng, Float32, dims))
+    function make_prob()
+        rng = SeedDrawRNG{:float32_batch, false}(Xoshiro(3))
+        d = PhysicsInformedNN(layer, StochasticTraining(16); rng, init_params = Float32[0.5, 0.25])
+        return discretize(pde_system, d)
+    end
+    p1, p2 = make_prob(), make_prob()
+    @test eltype(p1.u0) === Float32
+    @test all(isfinite, p1.u0)
+    @test p1.u0 == p2.u0
+    xs(p) = getp(p, first(pinn_metadata(p).blocks).xs)(p)
+    initial = copy(xs(p1))
+    @test eltype(initial) === Float32
+    @test size(initial) == (2, 16)
+    @test all(isfinite, initial)
+    @test initial == xs(p2)
+    resample!(p1)
+    resample!(p2)
+    @test xs(p1) != initial
+    @test xs(p1) == xs(p2)
+end
+
+@testset "Latin hypercube with a batch PINN RNG (configured = $configured)" for configured in (false, true)
+    layer = Dense(2, 1; use_bias = false, init_weight = (rng, dims...) -> rand(rng, Float32, dims))
+    function make_prob(sampler_rng)
+        strategy = configured ?
+            QuasiRandomTraining(16; sampling_alg = LatinHypercubeSample(; rng = sampler_rng)) :
+            QuasiRandomTraining(16)
+        rng = SeedDrawRNG{:scalar, false}(Xoshiro(3))
+        return discretize(pde_system, PhysicsInformedNN(layer, strategy; rng))
+    end
+    sampler_rng = Xoshiro(10)
+    expected_rng = copy(sampler_rng)
+    p1, p2 = make_prob(sampler_rng), make_prob(copy(expected_rng))
+    blocks = pinn_metadata(p1).blocks
+    batches(p) = [copy(getp(p, b.xs)(p)) for b in pinn_metadata(p).blocks]
+    expected_batches(rng) = [
+        QuasiMonteCarlo.sample(b.npoints, b.bounds..., LatinHypercubeSample(; rng)) for b in blocks
+    ]
+    initial = batches(p1)
+    @test all(X -> all(isfinite, X), initial)
+    @test initial == batches(p2)
+    if configured
+        @test initial == expected_batches(expected_rng)
+        @test sampler_rng == expected_rng
+    end
+    resample!(p1)
+    resample!(p2)
+    @test all(X -> all(isfinite, X), batches(p1))
+    @test batches(p1) != initial
+    @test batches(p1) == batches(p2)
+    if configured
+        @test batches(p1) == expected_batches(expected_rng)
+        @test sampler_rng == expected_rng
+    end
+    resample!(p1; rng = Xoshiro(42))
+    @test batches(p1) == expected_batches(Xoshiro(42))
+    @test sampler_rng == expected_rng
+    resample!(p1)
+    resample!(p2)
+    @test batches(p1) == batches(p2)
+end
+
 @testset "errors from implemented seed draws propagate ($draw)" for draw in
-    (:broken_scalar, :broken_uint, :broken_sampler)
+    (:broken_scalar, :broken_uint, :broken_sampler, :broken_batch)
     @test_throws MethodError PhysicsInformedNN(
         chain, StochasticTraining(16); rng = SeedDrawRNG{draw, false}(Xoshiro(3))
     )
@@ -588,6 +659,45 @@ end
     for block in pinn_metadata(hprob).blocks
         @test getp(hprob, block.xs)(hprob) == hook_batch(block, rng.fraction)
     end
+end
+
+struct LateHookRNG <: AbstractRNG
+    inner::Xoshiro
+end
+
+function Random.rand(rng::LateHookRNG, ::Type{T}, dims::Dims) where {T}
+    return rand(rng.inner, T, dims)
+end
+
+@testset "explicit QMC RNG uses the calling task's world age" begin
+    sampler_rng = Xoshiro(10)
+    strategy = QuasiRandomTraining(16; sampling_alg = RandomSample(; rng = sampler_rng))
+    hprob = discretize(pde_system, PhysicsInformedNN(chain, strategy; rng = Xoshiro(2)))
+    configured_state = copy(sampler_rng)
+    blocks = pinn_metadata(hprob).blocks
+    batches() = [copy(getp(hprob, b.xs)(hprob)) for b in blocks]
+    expected_sampler = RandomSample(; rng = Xoshiro(42))
+    expected = [QuasiMonteCarlo.sample(b.npoints, b.bounds..., expected_sampler) for b in blocks]
+    rng = LateHookRNG(Xoshiro(42))
+    ready, resume = Channel{Nothing}(0), Channel{Nothing}(0)
+    parked = @async begin
+        put!(ready, nothing)
+        take!(resume)
+        resample!(hprob; rng)
+        (batches(), copy(sampler_rng))
+    end
+    take!(ready)
+    @eval function NeuralPDE.sample_points(
+            ::QuasiRandomTraining{<:RandomSample}, block::NeuralPDE.ResidualBlock, ::LateHookRNG
+        )
+        return hook_batch(block, 0.25), nothing
+    end
+    put!(resume, nothing)
+    actual, state = fetch(parked)
+    @test actual == expected
+    @test state == configured_state
+    Base.invokelatest(resample!, hprob; rng)
+    @test batches() == [hook_batch(b, 0.25) for b in blocks]
 end
 
 struct YieldingTraining <: NeuralPDE.AbstractTrainingStrategy end
