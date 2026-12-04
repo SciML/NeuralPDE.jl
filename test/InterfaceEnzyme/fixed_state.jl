@@ -58,3 +58,26 @@ end
         @test phi(X) ≈ expected
     end
 end
+
+@testset "periodic Lux state Float32 gradient" begin
+    @parameters s
+    @variables v(..)
+    @named system = PDESystem(
+        [v(s) ~ s], [], [s ∈ Interval(0.0f0, 1.0f0)], [s], [v(s)]
+    )
+    chain = Chain(PeriodicEmbedding([1], [2π]), Dense(2, 1))
+    ps = ComponentArray{Float32}(Lux.initialparameters(Xoshiro(77), chain))
+    a, b, c = 0.8f0, 0.3f0, -0.2f0
+    ps.layer_2.weight .= [a b]
+    ps.layer_2.bias .= c
+    prob = discretize(
+        system, PhysicsInformedNN(chain, GridTraining(0.25f0); init_params = ps, rng = Xoshiro(77))
+    )
+
+    @test prob.f.adtype isa AutoEnzyme
+    xs = vec(getp(prob, only(pinn_metadata(prob).blocks).xs)(prob))
+    sin_xs, cos_xs = sin.(xs), cos.(xs)
+    residual = a .* sin_xs .+ b .* cos_xs .+ c .- xs
+    gradient = (2.0f0 / length(xs)) .* [sum(residual .* sin_xs), sum(residual .* cos_xs), sum(residual)]
+    @test periodic_default_gradient(prob) ≈ gradient
+end

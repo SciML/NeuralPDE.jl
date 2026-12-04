@@ -293,13 +293,22 @@ end
     return expr
 end
 
-# Enzyme on 32-bit needs state vectors without a borrowed buffer.
-struct FixedStateVector{N, T} <: AbstractVector{T}
-    values::NTuple{N, T}
+struct FixedStateVector{N, T, V} <: AbstractVector{T}
+    values::V
+end
+
+function FixedStateVector{N, T}(values::NTuple{N, T}) where {N, T}
+    return FixedStateVector{N, T, typeof(values)}(values)
+end
+
+# Enzyme needs Float32 state returned by a layer to have no active fields.
+function FixedStateVector{N, Float32}(values::NTuple{N, Float32}) where {N}
+    return FixedStateVector{N, Float32, Val{values}}(Val(values))
 end
 
 Base.size(::FixedStateVector{N}) where {N} = (N,)
 Base.getindex(x::FixedStateVector, i::Int) = x.values[i]
+Base.getindex(::FixedStateVector{N, Float32, Val{values}}, i::Int) where {N, values} = values[i]
 
 _prepare_fixed_state(::Type{T}, x::Tuple) where {T} = map(v -> _prepare_fixed_state(T, v), x)
 function _prepare_fixed_state(::Type{T}, x::NamedTuple{names}) where {T, names}
@@ -311,10 +320,8 @@ function _prepare_fixed_state(::Type{T}, x::NamedTuple{names}) where {T, names}
     end
     return NamedTuple{names}(values_in_testmode)
 end
-@static if Sys.WORD_SIZE == 32
-    function _prepare_fixed_state(::Type{T}, x::Vector{<:AbstractFloat}) where {T}
-        return FixedStateVector{length(x), T}(Tuple(T.(x)))
-    end
+function _prepare_fixed_state(::Type{T}, x::Vector{<:AbstractFloat}) where {T}
+    return FixedStateVector{length(x), T}(Tuple(T.(x)))
 end
 function _prepare_fixed_state(::Type{T}, x::AbstractArray{<:AbstractFloat}) where {T}
     return convert(AbstractArray{T}, x)
