@@ -5,11 +5,13 @@ using ADTypes: AutoReactant
 using StableRNGs: StableRNG
 
 # The loss NNODE builds for AutoReactant, compiled and differentiated by OptimizationReactant, without `solve`.
-function compiled_loss(chain, u0, f, p, autodiff, ode_batch_eval; tspan = NR_TSPAN, ps = nr_params(chain, Float64))
+function compiled_loss(
+        chain, u0, f, p, autodiff, ode_batch_eval; tspan = NR_TSPAN, ps = nr_params(chain, Float64), dx = NR_DX
+    )
     phi, θ = nr_phi_theta(chain, tspan[1], u0, ps)
-    grid = collect(tspan[1]:NR_DX:tspan[2])
+    grid = collect(tspan[1]:dx:tspan[2])
     loss = NeuralPDE.generate_loss(
-        GridTraining(NR_DX), phi, f, autodiff, tspan, p, true, ode_batch_eval, false;
+        GridTraining(dx), phi, f, autodiff, tspan, p, true, ode_batch_eval, false;
         adtype = AutoReactant()
     )
     fi = OptimizationBase.instantiate_function(
@@ -35,6 +37,14 @@ const CASES = (
         L_ref = nr_loss_fd(chain, nr_st(chain), 0.0, u0, f_point, p, c.ps, c.grid)
         @test c.L ≈ L_ref rtol = 1.0e-7
     end
+    # Float32 θ on a Float64 grid: the step is √eps(Float32), not √eps(Float64).
+    chain = nr_chain(1)
+    c = compiled_loss(chain, NR_u0S, nr_fS, NR_pS, false, false; ps = nr_params(chain, Float32))
+    @test eltype(c.θ) == Float32
+    @test eltype(c.grid) == Float64
+    legacy = NeuralPDE.generate_loss(GridTraining(NR_DX), c.phi, nr_fS, false, NR_TSPAN, NR_pS, true, false, false)
+    @test c.L ≈ legacy(c.θ, nothing) rtol = 1.0e-7
+    @test c.L ≈ nr_loss_fd(chain, nr_st(chain), 0.0, NR_u0S, nr_fS, NR_pS, c.ps, c.grid) rtol = 1.0e-7
 end
 
 @testset "I3: autodiff = true objective vs exact per-point loss" begin
@@ -76,5 +86,24 @@ end
         d_ref = ForwardDiff.derivative(a -> L_ref(c.ps .+ a .* v), 0.0)
         @test abs(d_ref) ≥ 1.0e-3
         @test abs(d - d_ref) / abs(d_ref) ≤ 1.0e-10
+    end
+end
+
+@testset "I6: Float32 state and θ with a Float64 RHS (pointwise)" begin
+    for (chain, u0, f, p) in ((nr_chain(1), 0.5f0, nr_fS, NR_pS), (nr_chain(2), Float32[0.5, 1.0], nr_fV, NR_pV)),
+            dx in (0.01f0, 1.0f0, 2.0f0)
+        tspan = (0.0f0, 1.0f0)
+        c = compiled_loss(chain, u0, f, p, false, false; tspan, ps = nr_params(chain, Float32), dx)
+        legacy = NeuralPDE.generate_loss(GridTraining(dx), c.phi, f, false, tspan, p, true, false, false)
+        @test length(c.grid) == (dx == 0.01f0 ? 101 : dx == 1.0f0 ? 2 : 1)
+        @test c.L isa Float64
+        @test c.L ≈ legacy(c.θ, nothing) rtol = 1.0e-6
+    end
+    for (chain, u0, f, p) in ((nr_chain(1), 0.5f0, nr_fS, NR_pS), (nr_chain(2), Float32[0.5, 1.0], nr_fV, NR_pV))
+        tspan = (0.0f0, 1.0f0)
+        c = compiled_loss(chain, u0, f, p, true, false; tspan, ps = nr_params(chain, Float32), dx = 0.01f0)
+        @test c.L isa Float64
+        @test all(isfinite, c.G)
+        @test c.L ≈ nr_loss_exact(chain, nr_st(chain), 0.0f0, u0, f, p, c.ps, c.grid) rtol = 1.0e-6
     end
 end

@@ -74,20 +74,25 @@ standard `ODEProblem`.
              Is empty by default assuming a forward problem is being solved.
 * `adtype`: The AD backend for the gradient of the loss with respect to the network
             parameters. `nothing` (default) uses `AutoForwardDiff()` for `QuadratureTraining`
-            and `AutoZygote()` otherwise. `AutoReactant()` (requires `using OptimizationReactant`)
-            compiles the loss and its gradient with Reactant; it supports forward problems with
-            `GridTraining` and `batch = true` only.
+            and `AutoZygote()` otherwise; any other backend is passed to `OptimizationFunction`.
+            `AutoReactant()` (requires `using OptimizationReactant`) compiles the loss and its
+            gradient with Reactant. It supports forward problems with `GridTraining` and
+            `batch = true`, with a pointwise or batched (`ode_batch_eval = true`) right-hand side
+            and real or complex states; `p` may be omitted or a number, array, `Tuple` or
+            `NamedTuple`, and `f` must be traceable by Reactant. Other strategies, `batch = false`, `param_estim`, `dataset`,
+            `estim_collocate`, `additional_loss` and `tstops` throw an `ArgumentError`. On GPUs
+            Reactant may run Float32 matrix products in reduced precision; wrap `solve` in
+            `Reactant.with_config(; dot_general_precision = Reactant.PrecisionConfig.HIGHEST)`
+            to request full precision.
 * `autodiff`: The switch between automatic and numerical differentiation for the derivative
               with respect to time in the loss function. Defaults to `true` with
-              `adtype = AutoReactant()`: the derivative at all grid points is then one
-              forward-mode JVP of the batched trial solution with an all-ones tangent, which
-              equals the pointwise derivatives when each output column depends only on its own
-              time point, `phi([t₁, …, tₙ])[:, i] == phi(tᵢ)` (not the case for layers that mix
-              the batch, such as batch normalization in training mode). Otherwise defaults to
-              `false` (forward differences). On GPUs Reactant may run Float32 matrix products
-              in reduced precision (TF32); wrapping `solve` in
-              `Reactant.with_config(; dot_general_precision = Reactant.PrecisionConfig.HIGHEST)`
-              restores full Float32 precision.
+              `adtype = AutoReactant()`: the derivatives at all grid points are then one
+              forward-mode JVP of the network applied to the whole grid with an all-ones tangent.
+              This equals the pointwise derivatives when the samples of a batch are independent:
+              column `i` of `chain` applied to the batch `[t₁ … tₙ]` must equal `chain` applied
+              to `[tᵢ]` alone (not the case for layers that mix the batch, such as batch
+              normalization in training mode). Otherwise defaults to `false` (forward
+              differences).
 * `batch`: The batch size for the loss computation. Defaults to `true`, means the neural
            network is applied at a row vector of values `t` simultaneously, i.e. it's the
            batch size for the neural network evaluations. This requires a neural network

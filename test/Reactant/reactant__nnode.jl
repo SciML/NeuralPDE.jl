@@ -91,6 +91,16 @@ end
     @test_throws DimensionMismatch try_solve(
         bad; prob = ODEProblem((u, p, t) -> vec(nr_fVb(u, p, t)), NR_u0V, NR_TSPAN, NR_pV)
     )
+    # Shapes that would broadcast silently against the derivative: 1×N for 2×N, and 1 for N.
+    @test_throws DimensionMismatch try_solve(
+        bad; prob = ODEProblem((u, p, t) -> nr_fVb(u, p, t)[1:1, :], NR_u0V, NR_TSPAN, NR_pV)
+    )
+    bad_scalar = NNODE(
+        chain, Adam(0.01), ps; strategy = GridTraining(NR_DX), ode_batch_eval = true, adtype = AutoReactant()
+    )
+    @test_throws DimensionMismatch try_solve(
+        bad_scalar; prob = ODEProblem((u, p, t) -> u[1:1], NR_u0S, NR_TSPAN, NR_pS)
+    )
 
     legacy = NNODE(chain, Adam(0.01), ps; strategy = GridTraining(NR_DX), autodiff = true)
     @test_throws ArgumentError try_solve(legacy)

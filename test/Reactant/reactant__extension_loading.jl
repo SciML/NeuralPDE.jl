@@ -59,8 +59,16 @@ include(FIXTURES)
 @testset "T10: no method ambiguities introduced by NeuralPDEReactantExt" begin
     ext = Base.get_extension(NeuralPDE, :NeuralPDEReactantExt)
     @test ext !== nothing
-    amb = filter(a -> a[1].module === ext || a[2].module === ext, Test.detect_ambiguities(NeuralPDE, ext))
-    @test isempty(amb)
+    @test any(m -> m.module === ext, methods(NeuralPDE.reactant_loss))
+    # The functions the extension extends or could collide with (a full detect_ambiguities scan took 27–43 min on CI).
+    for f in (NeuralPDE.reactant_loss, NeuralPDE.inner_loss, NeuralPDE.generate_loss)
+        ms = collect(methods(f))
+        amb = [
+            (a, b) for a in ms for b in ms
+                if a !== b && (a.module === ext || b.module === ext) && Base.isambiguous(a, b)
+        ]
+        @test isempty(amb)
+    end
 end
 
 @testset "T2a: loading OptimizationReactant does not change the default NNODE" begin
