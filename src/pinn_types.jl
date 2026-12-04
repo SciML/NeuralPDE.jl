@@ -262,11 +262,14 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
   periods of `Boltz.Layers.PeriodicEmbedding`, is held fixed in inference mode
   (`training = Val(false)`) at the state that `LuxCore.setup(rng, chain)` returns, with
   floating-point arrays converted to the parameter eltype. Dropout is disabled and
-  BatchNorm uses its initial running statistics. Every evaluation copies arrays, `Ref`
-  values, and random number generators in nested tuples and named tuples. A
-  `Random.default_rng()` stored in the state is fixed at its stream position when
-  setup returned. Views and element references share their backing array's copy. Other
-  state leaves must be immutable metadata. Fixed Lux state is copied on its setup device.
+  BatchNorm uses its initial running statistics. Every evaluation copies arrays and `Ref`
+  values in nested tuples and named tuples, so layers cannot change the stored state.
+  Random number generators, views and element references in the state are copied from
+  their current contents at each evaluation rather than snapshotted at setup. Other state
+  leaves must be immutable metadata. The default Enzyme optimization backend supports
+  stateful layers in `Chain` and `SkipConnection`; stateful layers in `Parallel`,
+  `BranchLayer`, `PairwiseFusion` and `Maxout` need `adtype = AutoZygote()` with the
+  default `FiniteDifferenceDerivative`. Fixed Lux state is copied on its setup device.
   When collocation points move to a device, layer inference must accept the setup-device
   state with those inputs.
 * `strategy`: the [`AbstractTrainingStrategy`](@ref) that chooses the collocation points
@@ -533,10 +536,9 @@ function AdditionalLoss(f, names::Tuple{Vararg{Symbol}}, wrappers, outputs)
     )
 end
 
-# Expose the parameter copies to Enzyme before dynamic dispatch on the callback.
-@inline function (al::AdditionalLoss{names})(args...) where {names}
+function (al::AdditionalLoss{names})(args...) where {names}
     nnets = length(names)
-    θs = NamedTuple{names}(ntuple(i -> copy(args[i]), nnets))
+    θs = NamedTuple{names}(ntuple(i -> args[i], nnets))
     phi = NamedTuple{names}(
         ntuple(nnets) do i
             w = al.wrappers[i]

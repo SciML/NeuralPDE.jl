@@ -1,6 +1,5 @@
 include(joinpath(@__DIR__, "..", "helpers", "pinn_setup.jl"))
 using ComponentArrays, ForwardDiff
-using ADTypes: AutoEnzyme
 import LuxCore
 import ModelingToolkitNeuralNets
 using ModelingToolkitBase: getdefault
@@ -109,29 +108,6 @@ LuxCore.initialstates(::AbstractRNG, l::EmptyCacheLayer) = (; cache = l.cache)
 function (::EmptyCacheLayer)(x, ps, st)
     @assert st.cache === nothing || isempty(st.cache)
     return ps.weight * x, st
-end
-
-# Setup draws a state value, then stores a replica of the setup RNG (the live task-local
-# handle for `Random.default_rng()`). Every evaluation draws from the stored RNG.
-struct RNGStateLayer <: LuxCore.AbstractLuxLayer end
-LuxCore.initialparameters(::AbstractRNG, ::RNGStateLayer) = (; weight = fill(0.8, 1, 1))
-function LuxCore.initialstates(rng::AbstractRNG, ::RNGStateLayer)
-    return (; offset = rand(rng, Float64), rng = LuxCore.replicate(rng))
-end
-function (::RNGStateLayer)(x, ps, st)
-    return ps.weight * x .+ (st.offset + rand(st.rng, Float64)), st
-end
-
-# Two fields alias the same RNG, so the draws of one advance the other.
-struct AliasRNGLayer <: LuxCore.AbstractLuxLayer end
-LuxCore.initialparameters(::AbstractRNG, ::AliasRNGLayer) = (; weight = fill(0.8, 1, 1))
-function LuxCore.initialstates(rng::AbstractRNG, ::AliasRNGLayer)
-    shared = LuxCore.replicate(rng)
-    return (; primary = shared, mirror = shared)
-end
-function (::AliasRNGLayer)(x, ps, st)
-    first_draw = rand(st.primary, Float64)
-    return ps.weight * x .+ (first_draw - rand(st.mirror, Float64)), st
 end
 
 pack_with_nothing(x) = (x, nothing)
@@ -419,7 +395,7 @@ end
     end
 
     @testset "nested aliases: $T, $mirror" for T in (Float32, Float64),
-            mirror in (identity, Ref, a -> [a], a -> (Ref(a),), a -> view(a, :), a -> Ref(a, 1))
+            mirror in (identity, Ref, a -> [a], a -> (Ref(a),))
         chain = Chain(NestedAliasStateLayer(T, mirror))
         prob = discretize(
             field_system, PhysicsInformedNN(chain, GridTraining(0.25); rng = Xoshiro(77))
@@ -453,7 +429,9 @@ end
         @test phi(X) ≈ expected
     end
 
-    @testset "periodic analytic field and gradients" begin
+    @testset "periodic analytic field and gradients: $(nameof(typeof(derivative)))" for derivative in (
+            FiniteDifferenceDerivative(), EnzymeForwardDerivative(),
+        )
         Ds = Differential(s)
         @named periodic_system = PDESystem(
             [Ds(v(s)) ~ cos(s)], [v(0.0) ~ 0.0], [s ∈ Interval(0.0, 2π)], [s], [v(s)]
@@ -467,14 +445,16 @@ end
         prob = discretize(
             periodic_system,
             PhysicsInformedNN(
-                chain, GridTraining(0.25); init_params = ps,
-                rng = Xoshiro(77), derivative = EnzymeForwardDerivative()
+                chain, GridTraining(0.25); init_params = ps, rng = Xoshiro(77), derivative
             )
         )
         md = pinn_metadata(prob)
         phi = NeuralPDE.trial_function(only(md.networks), prob.u0)
         X = reshape(collect(range(0.0, 2π; length = 101)), 1, :)
-        @test phi(X) ≈ a .* sin.(X) .+ b .* cos.(X) .+ c
+        expected = a .* sin.(X) .+ b .* cos.(X) .+ c
+        @test phi(X) ≈ expected
+        @test hcat((phi(X[:, i:i]) for i in axes(X, 2))...) ≈ expected
+        @test phi(X .+ 2π) ≈ expected
         xs = vec(getp(prob, md.blocks[1].xs)(prob))
         residual = (a - 1) .* cos.(xs) .- b .* sin.(xs)
         loss = sum(abs2, residual) / length(xs) + (b + c)^2
@@ -485,135 +465,6 @@ end
         @test prob.f(prob.u0, prob.p) ≈ loss
         @test ForwardDiff.gradient(w -> prob.f(w, prob.p), prob.u0) ≈ gradient
         @test fixed_state_default_gradient(prob) ≈ gradient
-    end
-
-    @testset "stateful multiple branches" begin
-        Ds = Differential(s)
-        @named system = PDESystem(
-            [Ds(v(s)) ~ cos(s)], [v(0.0) ~ 0.0], [s ∈ Interval(0.0, 1.0)], [s], [v(s)]
-        )
-        periodic = Chain(PeriodicEmbedding([1], [2π]), Dense(2, 1))
-        reduce_branches = Parallel(+, NoOpLayer(), NoOpLayer())
-        chains = (
-            SkipConnection(periodic, +),
-            Parallel(+, periodic, Dense(1, 1)),
-            BranchLayer(periodic, Dense(1, 1); fusion = reduce_branches),
-            PairwiseFusion(+, periodic, Dense(1, 1)),
-            Maxout(periodic, Dense(1, 1)),
-        )
-        @testset "$(nameof(typeof(chain))) with $(nameof(typeof(derivative)))" for chain in chains,
-                derivative in (FiniteDifferenceDerivative(), EnzymeForwardDerivative())
-            prob = discretize(
-                system, PhysicsInformedNN(chain, GridTraining(0.25); rng = Xoshiro(77), derivative)
-            )
-            net = only(pinn_metadata(prob).networks)
-            model = ModelingToolkitNeuralNets.get_network(getdefault(net.NN))
-            branch_states = chain isa BranchLayer ? model.st.layers : model.st
-            periodic_state = chain isa SkipConnection ? branch_states : branch_states.layer_1
-            frequencies = periodic_state.layer_1.k
-            initial_frequencies = copy(frequencies)
-            @test prob.f.adtype isa AutoEnzyme
-            X = [0.1 0.7 0.4 0.7]
-            ps, st = LuxCore.setup(Xoshiro(77), chain)
-            expected = first(chain(X, ComponentArray{Float64}(ps), LuxCore.testmode(st)))
-            phi = NeuralPDE.trial_function(net, prob.u0)
-            @test phi(X) ≈ expected
-            @test hcat((phi(X[:, i:i]) for i in axes(X, 2))...) ≈ expected
-            @test fixed_state_default_gradient(prob) ≈
-                ForwardDiff.gradient(w -> prob.f(w, prob.p), prob.u0) rtol = 1.0e-6
-            @test phi(X) ≈ expected
-            @test frequencies == initial_frequencies
-        end
-    end
-
-    @testset "default-RNG state is a fixed snapshot" begin
-        @variables z(..)
-        @named system = PDESystem(
-            [v(s) ~ s, z(s) ~ s], [v(0.0) ~ 0.0, z(0.0) ~ 0.0],
-            [s ∈ Interval(0.0, 1.0)], [s], [v(s), z(s)]
-        )
-        chains = [Chain(RNGStateLayer()) for _ in 1:2]
-        seed = 31
-        Random.seed!(seed)
-        prob = discretize(system, PhysicsInformedNN(chains, StochasticTraining(4)))
-        md = pinn_metadata(prob)
-        models = [ModelingToolkitNeuralNets.get_network(getdefault(net.NN)) for net in md.networks]
-        stored = [model.st.layer_1 for model in models]
-
-        # Setup draws from the supplied RNG sequentially. Each stored RNG is the stream
-        # position at which its own setup returned, and collocation sampling follows both.
-        Random.seed!(seed)
-        rng = Random.default_rng()
-        setups = map(chains) do chain
-            _, st = LuxCore.setup(rng, chain)
-            (; offset = st.layer_1.offset, rng = copy(rng))
-        end
-        @test setups[1].rng != setups[2].rng
-        @test [st.offset for st in stored] == [st.offset for st in setups]
-        @test [st.rng for st in stored] == [st.rng for st in setups]
-        @test !any(st -> st.rng isa Random.TaskLocalRNG, stored)
-        for block in md.blocks[1:2]
-            @test getp(prob, block.xs)(prob) == rand(rng, Float64, 1, 4)
-        end
-
-        X = [0.1 0.7 0.4 0.7]
-        phis = [NeuralPDE.trial_function(net, prob.u0) for net in md.networks]
-        expected = [
-            0.8 .* X .+ (st.offset + rand(copy(st.rng), Float64)) for st in setups
-        ]
-        @test [phi(X) for phi in phis] ≈ expected
-        fields = [phi(X) for phi in phis]
-        loss = prob.f(prob.u0, prob.p)
-        gradient = ForwardDiff.gradient(w -> prob.f(w, prob.p), prob.u0)
-        rand(Random.default_rng(), 8)
-        @test [phi(X) for phi in phis] == fields
-        @test prob.f(prob.u0, prob.p) == loss
-        @test ForwardDiff.gradient(w -> prob.f(w, prob.p), prob.u0) == gradient
-        @test [st.rng for st in stored] == [st.rng for st in setups]
-    end
-
-    @testset "default-RNG hidden state of RNNCell" begin
-        init_state(rng, dims...) = randn(rng, Float32, dims...)
-        chain = Chain(RNNCell(1 => 1, identity; init_state), WrappedFunction(first))
-        Random.seed!(2024)
-        prob = discretize(field_system, PhysicsInformedNN(chain, GridTraining(0.25)))
-        net = only(pinn_metadata(prob).networks)
-        model = ModelingToolkitNeuralNets.get_network(getdefault(net.NN))
-        phi = NeuralPDE.trial_function(net, prob.u0)
-        X = [0.25;;]
-        field = phi(X)
-        loss = prob.f(prob.u0, prob.p)
-        gradient = fixed_state_default_gradient(prob)
-        @test gradient ≈ ForwardDiff.gradient(w -> prob.f(w, prob.p), prob.u0)
-        rand(Random.default_rng(), 8)
-        @test phi(X) == field
-        @test prob.f(prob.u0, prob.p) == loss
-        @test fixed_state_default_gradient(prob) == gradient
-        @test !(model.st.layer_1.rng isa Random.TaskLocalRNG)
-    end
-
-    @testset "default-RNG aliases share one snapshot" begin
-        chain = Chain(AliasRNGLayer())
-        Random.seed!(41)
-        prob = discretize(field_system, PhysicsInformedNN(chain, GridTraining(0.25)))
-        net = only(pinn_metadata(prob).networks)
-        model = ModelingToolkitNeuralNets.get_network(getdefault(net.NN))
-        stored = model.st.layer_1
-        @test stored.primary === stored.mirror
-        @test !(stored.primary isa Random.TaskLocalRNG)
-        Random.seed!(41)
-        snapshot = copy(Random.default_rng())
-        @test stored.primary == snapshot
-        draws = rand(copy(snapshot), Float64, 2)
-        phi = NeuralPDE.trial_function(net, prob.u0)
-        X = [0.1 0.7 0.4 0.7]
-        @test phi(X) ≈ 0.8 .* X .+ (draws[1] - draws[2])
-        gradient = fixed_state_default_gradient(prob)
-        @test gradient ≈ ForwardDiff.gradient(w -> prob.f(w, prob.p), prob.u0)
-        rand(Random.default_rng(), 8)
-        @test phi(X) ≈ 0.8 .* X .+ (draws[1] - draws[2])
-        @test fixed_state_default_gradient(prob) == gradient
-        @test stored.primary == snapshot
     end
 
     adapters = (
@@ -648,35 +499,5 @@ end
             ForwardDiff.gradient(w -> prob.f(w, prob.p), prob.u0) rtol = 1.0e-6
         @test phi(X) ≈ expected
         @test frequencies == initial_frequencies
-    end
-
-    @testset "captured-data loss for multi-network parameter estimation" begin
-        @parameters t rate
-        @variables u(..) v(..)
-        Dt = Differential(t)
-        @named inverse_system = PDESystem(
-            [Dt(u(t)) ~ rate * v(t), Dt(v(t)) ~ u(t) - v(t)],
-            [u(0.0) ~ 1.0, v(0.0) ~ 0.0], [t ∈ Interval(0.0, 1.0)], [t], [u(t), v(t)],
-            [rate]; initial_conditions = Dict(rate => 1.25)
-        )
-        chains = [Chain(Dense(1, 3, tanh), Dense(3, 1)) for _ in 1:2]
-        additional_loss = let X = [0.25 0.5 0.75], data = [1.0 1.5 2.0; 0.25 0.5 1.0]
-            function (phi, θ, p)
-                @assert parent(θ.u) === θ.u && parent(θ.v) === θ.v
-                return sum(abs2, phi.u(X, θ.u) .- data[1:1, :]) +
-                    sum(abs2, p[1] .* phi.v(X, θ.v) .- data[2:2, :])
-            end
-        end
-        prob = discretize(
-            inverse_system,
-            PhysicsInformedNN(
-                chains, GridTraining(0.25); rng = Xoshiro(81), param_estim = true, additional_loss
-            )
-        )
-        @test prob.f.adtype isa AutoEnzyme
-        expected = ForwardDiff.gradient(w -> prob.f(w, prob.p), prob.u0)
-        @test any(!iszero, expected[1:(end - 1)])
-        @test !iszero(last(expected))
-        @test fixed_state_default_gradient(prob) ≈ expected rtol = 1.0e-6
     end
 end

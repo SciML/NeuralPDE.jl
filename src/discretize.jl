@@ -284,15 +284,12 @@ preserving aliases between fields of the state tree.
 end
 
 LuxCore.initialstates(::AbstractRNG, ::FixedStateLayer) = NamedTuple()
-# Enzyme needs independent input storage for leaf calls in different branches.
-# Evaluate containers without merging the updated sublayer states into the output.
-(l::FixedStateLayer)(x, ps, st) = (_stateless_apply(l.layer, x, ps, fresh_state(l)), st)
+# Fresh input and state storage avoids constant-memory activity errors in Enzyme's
+# differentiation of layer calls. `Lux.Chain` is applied one sublayer at a time so the
+# per-layer states are never merged into a tuple that Enzyme marks differentiable.
+(l::FixedStateLayer)(x, ps, st) = (_stateless_apply(l.layer, copy(x), ps, fresh_state(l)), st)
 
-_copy_layer_input(x::AbstractArray) = copy(x)
-_copy_layer_input(x::Union{Tuple, NamedTuple}) = map(_copy_layer_input, x)
-# Layers may pass immutable metadata (`nothing`, symbols, numbers) between each other.
-_copy_layer_input(x) = x
-_stateless_apply(layer, x, ps, st) = first(LuxCore.apply(layer, _copy_layer_input(x), ps, st))
+_stateless_apply(layer, x, ps, st) = first(LuxCore.apply(layer, x, ps, st))
 function _stateless_apply(layer::Chain, x, ps, st)
     return _chain_stateless_apply(layer, x, ps, st)
 end
@@ -307,65 +304,6 @@ end
     return expr
 end
 
-function _stateless_apply(layer::SkipConnection, x, ps, st)
-    if layer.connection isa AbstractLuxLayer
-        y = _stateless_apply(layer.layers, x, ps.layers, st.layers)
-        return _stateless_apply(layer.connection, (y, x), ps.connection, st.connection)
-    end
-    y = _stateless_apply(layer.layers, x, ps, st)
-    return layer.connection(y, _copy_layer_input(x))
-end
-
-function _stateless_apply(layer::Parallel, x, ps, st)
-    if layer.connection isa AbstractLuxLayer
-        ys = _branch_stateless_apply(layer.layers, nothing, x, ps.layers, st.layers, Val(true))
-        return _stateless_apply(layer.connection, ys, ps.connection, st.connection)
-    end
-    return _branch_stateless_apply(layer.layers, layer.connection, x, ps, st, Val(true))
-end
-
-function _stateless_apply(layer::BranchLayer, x, ps, st)
-    if layer.fusion isa AbstractLuxLayer
-        ys = _branch_stateless_apply(layer.layers, nothing, x, ps.layers, st.layers, Val(false))
-        return _stateless_apply(layer.fusion, ys, ps.fusion, st.fusion)
-    end
-    return _branch_stateless_apply(layer.layers, layer.fusion, x, ps, st, Val(false))
-end
-
-function _stateless_apply(layer::Maxout, x, ps, st)
-    return _branch_stateless_apply(
-        layer.layers, Base.Broadcast.BroadcastFunction(max), x, ps, st, Val(false)
-    )
-end
-
-@generated function _branch_stateless_apply(
-        layers::NamedTuple{names}, connection::C, x::X, ps, st, ::Val{split_input}
-    ) where {names, C, X, split_input}
-    input(i) = split_input && X <: Tuple ? :(x[$i]) : :x
-    calls = [
-        :(_stateless_apply(layers.$name, $(input(i)), ps.$name, st.$name))
-            for (i, name) in enumerate(names)
-    ]
-    combine = C === Nothing ? :tuple : :connection
-    return Expr(:call, combine, calls...)
-end
-
-function _stateless_apply(layer::PairwiseFusion, x, ps, st)
-    return _pairwise_stateless_apply(layer.layers, layer.connection, x, ps, st)
-end
-
-@generated function _pairwise_stateless_apply(
-        layers::NamedTuple{names}, connection, x::X, ps, st
-    ) where {names, X}
-    input(i) = X <: Tuple ? :(x[$i]) : :x
-    expr = input(1)
-    for (i, name) in enumerate(names)
-        y = :(_stateless_apply(layers.$name, $expr, ps.$name, st.$name))
-        expr = :(connection($y, _copy_layer_input($(input(i + 1)))))
-    end
-    return expr
-end
-
 # Slots identify unique mutable objects, ordered after their nested dependencies.
 struct _CopiedSlot{I} end
 struct _RefStatePlan{S, T}
@@ -374,17 +312,6 @@ end
 struct _ArrayStatePlan{T}
     values::T
 end
-struct _StateAliasPlan{F, P, I}
-    rebuild::F
-    parent::P
-    indices::I
-end
-
-# Ref(array, i) has no public accessor for its backing array or index.
-const _StateElementRef = Base.RefArray{T, A, Nothing} where {T, A <: AbstractArray{T}}
-_state_alias(x::SubArray) = (view, parent(x), parentindices(x))
-_state_alias(x::_StateElementRef) = (_state_element_ref, getfield(x, :x), (getfield(x, :i),))
-_state_element_ref(array, i) = Ref(array, i)
 
 function _state_plan(st)
     uniq = Any[]
@@ -410,14 +337,6 @@ function _state_copy_plan(x::Ref{S}, seen, uniq) where {S}
     value = isassigned(x) ? Some(_state_plan(x[], seen, uniq)) : nothing
     return _RefStatePlan{S, typeof(value)}(value)
 end
-_state_copy_plan(x::SubArray, seen, uniq) = _state_alias_plan(x, seen, uniq)
-_state_copy_plan(x::_StateElementRef, seen, uniq) = _state_alias_plan(x, seen, uniq)
-function _state_alias_plan(x, seen, uniq)
-    rebuild, array, indices = _state_alias(x)
-    return _StateAliasPlan(
-        rebuild, _state_plan(array, seen, uniq), _state_plan(indices, seen, uniq)
-    )
-end
 function _state_copy_plan(x::AbstractArray, seen, uniq)
     return isbitstype(eltype(x)) || isempty(x) ? x :
         _ArrayStatePlan(map(v -> _state_plan(v, seen, uniq), x))
@@ -430,10 +349,6 @@ end
 end
 @inline function _copy_planned_state(x::_ArrayStatePlan, bufs)
     return map(v -> _build_state(v, bufs), x.values)
-end
-
-@inline function _copy_planned_state(x::_StateAliasPlan, bufs)
-    return x.rebuild(_build_state(x.parent, bufs), _build_state(x.indices, bufs)...)
 end
 
 @inline @generated function _copy_state_buffers(plans::T) where {T <: Tuple}
@@ -469,11 +384,6 @@ function normalize_state(::Type{T}, x::NamedTuple{names}, seen) where {T, names}
     return NamedTuple{names}(normalized)
 end
 normalize_state(::Type{T}, x::Tuple, seen) where {T} = map(v -> normalize_state(T, v, seen), x)
-# A `TaskLocalRNG` is a handle to the caller's live default RNG. Fix the stream position at
-# which setup returned, as an independent generator shared by every alias in the state.
-function normalize_state(::Type, x::Random.TaskLocalRNG, seen)
-    return get!(() -> copy(x), seen, x)
-end
 normalize_state(::Type, x, seen) = x
 function _normalize_state(::Type{T}, x::AbstractArray, seen) where {T}
     eltype(x) <: AbstractFloat && return convert(AbstractArray{T}, x)
@@ -498,12 +408,6 @@ function _normalize_state(::Type{T}, x::Ref{S}, seen) where {T, S}
     value = normalize_state(T, x[], seen)
     value isa normalized_type && return Ref{normalized_type}(value)
     return normalized_type isa Union ? Ref{Union{normalized_type, typeof(value)}}(value) : Ref(value)
-end
-_normalize_state(::Type{T}, x::SubArray, seen) where {T} = _normalize_state_alias(T, x, seen)
-_normalize_state(::Type{T}, x::_StateElementRef, seen) where {T} = _normalize_state_alias(T, x, seen)
-function _normalize_state_alias(::Type{T}, x, seen) where {T}
-    rebuild, array, indices = _state_alias(x)
-    return rebuild(normalize_state(T, array, seen), normalize_state(T, indices, seen)...)
 end
 
 _stateless_state(layer) = NamedTuple()
