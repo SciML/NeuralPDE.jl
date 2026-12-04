@@ -31,7 +31,7 @@ using Integrals: IntegralProblem, QuadGKJL
 using SciMLBase: SciMLBase, isinplace, solve, remake
 using SymbolicIndexingInterface: observed, parameter_values, state_values,
     symbolic_container
-using SymbolicUtils: unwrap, iscall, operation, arguments
+using SymbolicUtils: unwrap, unwrap_const, iscall, operation, arguments
 using ModelingToolkitBase: get_dvs, get_ivs, get_domain, get_ps, getdefault, hasdefault,
     initial_conditions
 using Optimisers: Adam

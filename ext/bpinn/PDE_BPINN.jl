@@ -272,6 +272,22 @@ function inference(samples, md, saveats, numensemble, ℓπ)
     return ensemblecurves, estimatedLuxparams, estimated_params, timepoints
 end
 
+# The start `discretize` would use for an estimated coefficient: an entry of the system's
+# `initial_conditions` takes precedence over the coefficient's default metadata. `nothing`
+# and `missing` are placeholders for "no value", not declared starts. Entries of
+# `initial_conditions` are stored as symbolic constants, so unwrap before comparing.
+function _declared_coefficient_start(initial_conditions, coefficient)
+    value = if haskey(initial_conditions, coefficient)
+        initial_conditions[coefficient]
+    elseif hasdefault(coefficient)
+        getdefault(coefficient)
+    else
+        nothing
+    end
+    value = unwrap_const(unwrap(value))
+    return value === missing ? nothing : value
+end
+
 function _initial_coefficient(value, prior, parameter)
     value !== nothing && isfinite(value) && isfinite(logpdf(prior, value)) && return value
     candidate = Float64(quantile(prior, 0.5))
@@ -327,7 +343,9 @@ matching the system independent variables in order.
 * `priorsNNw`: `(mean, std)` of the isotropic Normal prior on network weights.
 * `param`: prior distributions in the order of the estimated `PDESystem` parameters
   (`param_estim = true`). The optimization problem is initialized at the prior median
-  for coefficients with no model initial value. The sampler also uses the prior
+  for coefficients with no model initial value: an absent `initial_conditions` entry
+  and default, or an entry or default that is `missing` or `nothing`, which are
+  placeholders treated as unset. The sampler also uses the prior
   median if a supplied value or its prior log density is nonfinite. Each fallback
   median must be finite with finite prior log density.
 * `nchains`: number of MCMC chains.
@@ -409,7 +427,7 @@ function NeuralPDE.ahmc_bayesian_pinn_pde(
         [
             coefficient => _initial_coefficient(nothing, prior, coefficient)
                 for (coefficient, prior) in zip(ps, param)
-                if !haskey(ics, coefficient) && !hasdefault(coefficient)
+                if _declared_coefficient_start(ics, coefficient) === nothing
         ]
     else
         ()

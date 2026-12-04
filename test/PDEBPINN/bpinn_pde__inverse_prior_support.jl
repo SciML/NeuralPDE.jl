@@ -11,6 +11,20 @@ function bpinn_positive_rate(k)
 end
 @register_symbolic bpinn_positive_rate(k)
 
+# Record the coefficient values the physics residual is evaluated at, in call order.
+const BPINN_START_LOG = (a = Float64[], b = Float64[])
+bpinn_primal(x) = x isa ForwardDiff.Dual ? bpinn_primal(ForwardDiff.value(x)) : x
+function bpinn_record_a(k)
+    push!(BPINN_START_LOG.a, bpinn_primal(k))
+    return k
+end
+function bpinn_record_b(k)
+    push!(BPINN_START_LOG.b, bpinn_primal(k))
+    return k
+end
+@register_symbolic bpinn_record_a(k)
+@register_symbolic bpinn_record_b(k)
+
 @testset "Bayesian PDE inverse initialization respects prior support" begin
     @parameters x t k
     @variables u(..)
@@ -51,6 +65,59 @@ end
                 sys, infinite; param = [prior], pretrain_iters, draw_samples = 12,
                 saveats = [0.5, 0.5], phystd = [0.3], bcstd = [0.3], l2std = [0.3]
             )
+        end
+    end
+end
+
+# `missing` and `nothing` are placeholders for "no value" in a coefficient default or an
+# `initial_conditions` entry: the start is the ordered prior median, like a bare parameter,
+# while a concrete start of the next coefficient is kept.
+@testset "Bayesian PDE inverse coefficient placeholders are treated as unset" begin
+    priors = [Uniform(2, 4), Beta(2, 2)]
+    for kind in (:bare, :missing_default, :nothing_condition, :missing_condition),
+            pretrain_iters in (0, 3)
+
+        @testset "$kind, pretrain_iters = $pretrain_iters" begin
+            @parameters t b
+            @variables u(..)
+            conditions = Dict{Any, Any}(b => 0.25)
+            if kind === :bare
+                @parameters a
+            elseif kind === :missing_default
+                @parameters a = missing
+            elseif kind === :nothing_condition
+                @parameters a
+                conditions[a] = nothing
+            else
+                @parameters a
+                conditions[a] = missing
+            end
+            @named sys = PDESystem(
+                Differential(t)(u(t)) ~ bpinn_record_a(a) + bpinn_record_b(b),
+                [u(0.0) ~ 0.0], [t ∈ Interval(0.0, 1.0)], [t], [u(t)], [a, b];
+                initial_conditions = conditions
+            )
+            disc = BayesianPINN(
+                Lux.Chain(Lux.Dense(1, 1; use_bias = false)), GridTraining(0.5);
+                param_estim = true, dataset = ([[0.05 0.5; 0.12 0.8]], nothing),
+                rng = Xoshiro(103)
+            )
+            empty!(BPINN_START_LOG.a)
+            empty!(BPINN_START_LOG.b)
+            Random.seed!(103)
+            sol = ahmc_bayesian_pinn_pde(
+                sys, disc; param = priors, pretrain_iters, draw_samples = 12,
+                numensemble = 4, saveats = [0.5], phystd = [0.3], bcstd = [0.3],
+                l2std = [0.3]
+            )
+            # The first physics evaluation starts the placeholder coefficient at the
+            # median of its own (first) prior and the concrete coefficient at its
+            # declared value.
+            @test first(BPINN_START_LOG.a) == 3.0
+            @test first(BPINN_START_LOG.b) == 0.25
+            samples = sol.original.samples
+            @test length(samples) == 12
+            @test all(s -> 2 < s[end - 1] < 4 && 0 < s[end] < 1, samples)
         end
     end
 end
