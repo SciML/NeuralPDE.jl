@@ -513,8 +513,6 @@ end
 SciMLBase.interp_summary(::NNODEInterpolation) = "Trained neural network interpolation"
 SciMLBase.allowscomplex(::NNODE) = true
 
-# `solve` merges an empty `CallbackSet` into the `__solve` keyword arguments; anything
-# else cannot be honored because these solvers train a network instead of integrating.
 function check_reactant_scope(alg::NNODE, dt, tstops)
     # The strategy that __solve will use: strategy = nothing means GridTraining(dt) if dt is given.
     grid = alg.strategy isa GridTraining || (alg.strategy === nothing && dt !== nothing)
@@ -535,6 +533,8 @@ function check_reactant_scope(alg::NNODE, dt, tstops)
     )
 end
 
+# `solve` merges an empty `CallbackSet` into the `__solve` keyword arguments; anything
+# else cannot be honored because these solvers train a network instead of integrating.
 function check_no_integrator_callback(callback, solver::String)
     callback === nothing && return nothing
     callback isa SciMLBase.CallbackSet && isempty(callback.continuous_callbacks) &&

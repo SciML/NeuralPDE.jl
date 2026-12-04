@@ -41,13 +41,15 @@ function NeuralPDE.reactant_loss(phi::ODEPhi, f, autodiff::Bool, ts, θ, p, batc
         return sum(abs2, fs .- du) / length(ts)
     end
     # A traced loop keeps one copy of `f` in the compiled program instead of one per grid point.
-    acc = abs2(zero(eltype(out)))
+    # The first term is outside the loop so `acc` has the eltype of `f` (wider for Float64 `p`, Float32 `u0`).
     if phi.u0 isa Number
-        @trace for i in 1:length(ts)
+        acc = @allowscalar abs2(f(out[1, 1], p, ts[1]) - du[1, 1])
+        @trace for i in 2:length(ts)
             acc += @allowscalar abs2(f(out[1, i], p, ts[i]) - du[1, i])
         end
     else
-        @trace for i in 1:length(ts)
+        acc = @allowscalar sum(abs2, f(out[:, 1], p, ts[1]) .- du[:, 1])
+        @trace for i in 2:length(ts)
             acc += @allowscalar sum(abs2, f(out[:, i], p, ts[i]) .- du[:, i])
         end
     end
