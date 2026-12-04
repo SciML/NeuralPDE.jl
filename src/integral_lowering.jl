@@ -59,11 +59,11 @@ function _collect_missing_domains!(found, ex, dvops, ivs)
 end
 
 # Return `pdesys` itself when every entry has a domain; otherwise a rebuilt system (the
-# reconstruction `expand_array_arguments` uses) whose domain vector is a new vector
-# extended with the missing entries.
+# reconstruction `expand_array_arguments` uses) whose domains are a new vector, or a new
+# tuple when the caller declared a tuple, extended with the missing entries.
 function _declare_missing_domains(pdesys)
     dom = get_domain(pdesys)
-    dom isa AbstractVector || return pdesys
+    dom isa Union{AbstractVector, Tuple} || return pdesys
     have = Any[]
     for d in dom
         vars = unwrap(d.variables)
@@ -85,8 +85,9 @@ function _declare_missing_domains(pdesys)
         end
     end
     isempty(declared) && return pdesys
+    extended = dom isa Tuple ? (dom..., declared...) : vcat(dom, declared)
     return _rebuild_pdesys(
-        pdesys, get_eqs(pdesys), get_bcs(pdesys), vcat(dom, declared), get_ivs(pdesys),
+        pdesys, get_eqs(pdesys), get_bcs(pdesys), extended, get_ivs(pdesys),
         get_dvs(pdesys), getfield(pdesys, :analytic)
     )
 end
