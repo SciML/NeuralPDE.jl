@@ -100,9 +100,15 @@ standard `ODEProblem`.
            neural network is done at individual time points one at a time. This is not
            applicable to `QuadratureTraining` where `batch` is passed in the `strategy`
            which is the number of points it can parallelly compute the integrand.
+           With `batch = true` and `autodiff = false`, the forward difference shifts all
+           time points of the batch at once; it approximates the pointwise derivatives if
+           the samples of a batch are independent (see `autodiff`).
 * `ode_batch_eval`: Whether the ODE right-hand side accepts batched state and time arrays.
-                    Defaults to `false`. GPU execution enables batched evaluation
-                    automatically.
+                    Defaults to `false`. With the default `adtype`, `GridTraining`,
+                    `StochasticTraining` and `WeightedIntervalTraining` with `batch = true`
+                    switch to batched evaluation automatically when the parameters are on a
+                    GPU. With `adtype = AutoReactant()`, the right-hand side is evaluated
+                    pointwise unless `ode_batch_eval = true`, on every Reactant backend.
 * `param_estim`: Boolean to indicate whether parameters of the differential equations are
                  learnt along with parameters of the neural network.
 * `strategy`: The training strategy used to choose the points for the evaluations.
