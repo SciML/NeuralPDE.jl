@@ -44,8 +44,9 @@ Fokker-Planck equation over the spatial interval from `x_0` to `x_end`.
 - `dx`: Spatial grid spacing used to evaluate the solution.
 - `σ_var_bc`: Width of the Gaussian approximation to the initial condition.
 - `λ_ic`, `λ_norm`: Initial-condition and normalization loss weights.
-- `distrib`: Initial probability distribution. For a scalar state, its density is enforced at
-  the `GridTraining` spatial nodes, so `dx` should be fine enough to resolve it.
+- `distrib`: Initial probability distribution. For a scalar state, it is conditioned on
+  `[x_0, x_end]` and enforced at `t₀` on an open spatial grid whose resolution adapts to
+  the distribution's width.
 - `strategy`: Optional training strategy.
 - `autodiff`: Whether to use automatic differentiation for temporal derivatives.
 - `batch`: Whether to batch training points.
@@ -277,6 +278,12 @@ function _sdepinn_distribution_scale(distrib)
     return minimum(scales)
 end
 
+"""
+    _sdepinn_initial_dx(distrib, dx)
+
+Use the caller's grid spacing unless the distribution's narrowest Gaussian-equivalent
+interquartile scale is too narrow for it, in which case use one quarter of that scale.
+"""
 function _sdepinn_initial_dx(distrib, dx)
     scale = _sdepinn_distribution_scale(distrib)
     scale === nothing && return float(dx)
