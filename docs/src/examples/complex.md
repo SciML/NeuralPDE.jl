@@ -5,7 +5,8 @@ NeuralPDE supports training PINNs with complex differential equations. This exam
 As the input to this neural network is time which is real, we need to initialize the parameters of the neural network with complex values for it to output and train with complex values.
 
 ```@example complex
-using Random, NeuralPDE, OrdinaryDiffEq, Lux, OptimizationOptimisers, Plots
+using Random, ModelingToolkit, NeuralPDE, SciMLBase, OrdinaryDiffEq, Lux, OptimizationOptimisers, Plots
+using Optimisers: Adam
 rng = Random.default_rng()
 Random.seed!(100)
 
@@ -33,7 +34,7 @@ chain = Chain(
 )
 ps, st = Lux.setup(rng, chain)
 
-opt = OptimizationOptimisers.Adam(0.01)
+opt = Adam(0.01)
 ground_truth = solve(problem, Tsit5(), saveat = 0.01)
 alg = NNODE(chain, opt, ps; strategy = StochasticTraining(500))
 sol = solve(problem, alg, verbose = false, maxiters = 5000, saveat = 0.01)

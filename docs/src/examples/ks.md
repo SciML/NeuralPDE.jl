@@ -27,8 +27,8 @@ where $\theta = t - x/2$ and with initial and boundary conditions:
 We use physics-informed neural networks.
 
 ```@example ks
-using NeuralPDE, Lux, ModelingToolkit, Optimization, OptimizationOptimJL
-import ModelingToolkit: Interval, infimum, supremum
+using NeuralPDE, Lux, OptimizationOptimJL
+import DomainSets: Interval
 
 @parameters x, t
 @variables u(..)
@@ -41,7 +41,8 @@ Dx4 = Differential(x)^4
 α = 1
 β = 4
 γ = 1
-eq = Dt(u(x, t)) + u(x, t) * Dx(u(x, t)) + α * Dx2(u(x, t)) + β * Dx3(u(x, t)) + γ * Dx4(u(x, t)) ~ 0
+eq = Dt(u(x, t)) + u(x, t) * Dx(u(x, t)) + α * Dx2(u(x, t)) + β * Dx3(u(x, t)) +
+     γ * Dx4(u(x, t)) ~ 0
 
 u_analytic(x, t; z = -x / 2 + t) = 11 + 15 * tanh(z) - 15 * tanh(z)^2 - 15 * tanh(z)^3
 du(x, t; z = -x / 2 + t) = 15 / 2 * (tanh(z) + 1) * (3 * tanh(z) - 1) * sech(z)^2
@@ -70,9 +71,8 @@ callback = function (p, l)
     return false
 end
 
-opt = OptimizationOptimJL.BFGS()
-res = Optimization.solve(prob, opt; maxiters = 2000, callback)
-phi = discretization.phi
+opt = BFGS()
+sol = solve(prob, opt; maxiters = 2000, callback)
 ```
 
 And some analysis:
@@ -80,12 +80,12 @@ And some analysis:
 ```@example ks
 using Plots
 
-xs, ts = [infimum(d.domain):dx:supremum(d.domain)
-          for (d, dx) in zip(domains, [dx / 10, dt])]
+xs = -10:(dx / 10):10
+ts = 0:dt:1
 
-u_predict = [[first(phi([x, t], res.u)) for x in xs] for t in ts]
-u_real = [[u_analytic(x, t) for x in xs] for t in ts]
-diff_u = [[abs(u_analytic(x, t) - first(phi([x, t], res.u))) for x in xs] for t in ts]
+u_predict = [sol(xs, tᵢ; dv = u(x, t)) for tᵢ in ts]
+u_real = [[u_analytic(xᵢ, tᵢ) for xᵢ in xs] for tᵢ in ts]
+diff_u = [abs.(u_real[i] .- u_predict[i]) for i in eachindex(ts)]
 
 p1 = plot(xs, u_predict, title = "predict")
 p2 = plot(xs, u_real, title = "analytic")
