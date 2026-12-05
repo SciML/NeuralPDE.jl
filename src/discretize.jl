@@ -27,66 +27,20 @@ along that packed slot. The declared grouping is stored on the [`TrialNetwork`](
 """
 SciMLBase.symbolic_discretize(::PDESystem, ::PhysicsInformedNN)
 
-# PDEBase's generic `VariableMap` infers independent variables from the argument
-# expressions of dependent-variable calls. Those arguments are evaluation expressions
-# for a PINN, not new coordinates: `u(1 - t)` is evaluated through the network input
-# slot declared by `u(t)`, and the composition depends on the already declared `t`.
-# Build the map from a discovery-only copy whose dependent-variable calls use their
-# declared signatures. The original equations are still the ones lowered below, so this
-# changes only variable/domain discovery, never the residual semantics.
-function _declared_dv_signatures(pdesys)
-    declared = Dict{Any, Any}()
-    for dv in get_dvs(pdesys)
-        dv = unwrap(dv)
-        iscall(dv) || continue
-        declared[operation(dv)] = Any[unwrap(a) for a in arguments(dv)]
-    end
-    return declared
-end
-
-function _canonicalize_dv_calls(ex, declared)
-    exu = unwrap(ex)
-    iscall(exu) || return ex
-    op = operation(exu)
-    haskey(declared, op) && return op(declared[op]...)
-    raw = arguments(exu)
-    newargs = map(a -> _canonicalize_dv_calls(a, declared), raw)
-    for i in eachindex(newargs)
-        isequal(unwrap(newargs[i]), unwrap(raw[i])) && continue
-        return op(newargs...)
-    end
-    return ex
-end
-
-function _canonicalize_dv_piece(eq::Equation, declared)
-    return _canonicalize_dv_calls(eq.lhs, declared) ~
-        _canonicalize_dv_calls(eq.rhs, declared)
-end
-function _canonicalize_dv_piece(eq::Pair, declared)
-    return _canonicalize_dv_calls(eq.first, declared) =>
-        _canonicalize_dv_calls(eq.second, declared)
-end
-_canonicalize_dv_piece(eqs::AbstractVector, declared) =
-    map(eq -> _canonicalize_dv_piece(eq, declared), eqs)
-_canonicalize_dv_piece(eq, declared) = _canonicalize_dv_calls(eq, declared)
-
-function _variable_map_system(pdesys)
-    declared = _declared_dv_signatures(pdesys)
-    eqs = _canonicalize_dv_piece(get_eqs(pdesys), declared)
-    bcs = _canonicalize_dv_piece(get_bcs(pdesys), declared)
-    isequal(eqs, get_eqs(pdesys)) && isequal(bcs, get_bcs(pdesys)) && return pdesys
-    return _rebuild_pdesys(
-        pdesys, eqs, bcs, get_domain(pdesys), get_ivs(pdesys),
-        get_dvs(pdesys), getfield(pdesys, :analytic)
-    )
-end
-
+# PDEBase's `VariableMap` takes every non-numeric argument of a dependent-variable call as
+# an independent variable. For a PINN those arguments are evaluation points: `u(1 - t)` is
+# the network of `u(t)` evaluated at `1 - t`. The map is therefore built from a system
+# holding only the declared calls; residuals are lowered from the original equations.
 function PDEBase.VariableMap(
         pdesys::PDESystem, disc::PhysicsInformedNN; replaced_vars = Dict()
     )
+    dvs = get_dvs(pdesys)
+    declared_calls = _rebuild_pdesys(
+        pdesys, [wrap(unwrap(dv)) ~ 0 for dv in dvs], Equation[], get_domain(pdesys),
+        get_ivs(pdesys), dvs, getfield(pdesys, :analytic)
+    )
     return invoke(
-        PDEBase.VariableMap, Tuple{Any, Any}, _variable_map_system(pdesys), disc;
-        replaced_vars
+        PDEBase.VariableMap, Tuple{Any, Any}, declared_calls, disc; replaced_vars
     )
 end
 
@@ -266,8 +220,7 @@ representing the `i`-th dependent variable.
 function build_networks(disc::PhysicsInformedNN, v, pdesys, T)
     dvs = v.depvar_ops
     ndv = length(dvs)
-    # `v.args` takes the arguments of the last seen call, which for `Integral`
-    # integrands may be the integrating variable; the declared signature is canonical.
+    # The declared signature of a dependent variable gives its network input slots.
     declared = Dict(
         unwrap(operation(dv)) => Any[unwrap(a) for a in arguments(dv)]
             for dv in get_dvs(pdesys)
