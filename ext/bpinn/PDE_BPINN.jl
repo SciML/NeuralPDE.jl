@@ -382,6 +382,11 @@ function NeuralPDE.ahmc_bayesian_pinn_pde(
         progress = false, verbose = false
     )
     pinn = discretization isa BayesianPINN ? discretization.pinn : discretization
+    pinn.boundary_policy == :penalty || throw(
+        ArgumentError(
+            "Bayesian PDE sampling requires `boundary_policy = :penalty` for Gaussian boundary likelihoods."
+        )
+    )
     dataset_pde, dataset_bc = if discretization isa BayesianPINN
         discretization.dataset
     else

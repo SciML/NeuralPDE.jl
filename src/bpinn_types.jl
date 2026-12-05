@@ -197,7 +197,8 @@ the supplied coordinates, with Gaussian noise specified by `l2std`.
   `0 × (n_ivs + 1)` matrix, where `n_ivs` counts the scalar independent variables.
   Required when `param_estim = true`.
 
-Other keyword arguments match [`PhysicsInformedNN`](@ref).
+Other keyword arguments match [`PhysicsInformedNN`](@ref). Bayesian sampling requires
+`boundary_policy = :penalty`, which models boundary residuals with Gaussian likelihoods.
 
 !!! note
 
@@ -248,6 +249,8 @@ Bayesian inference of a `PDESystem` via NUTS / HMC sampling on the NeuralPDE 7
 `System` produced by `symbolic_discretize`. Implemented in the `NeuralPDEBPINNExt`
 package extension. Load `AdvancedHMC`, `MCMCChains` and `LogDensityProblems` to enable
 it.
+
+Sampling requires `boundary_policy = :penalty` for the Gaussian boundary likelihoods.
 
 See the extension method for the full keyword argument documentation.
 """
