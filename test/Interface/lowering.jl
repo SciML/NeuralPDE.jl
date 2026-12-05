@@ -5,6 +5,12 @@ using ModelingToolkitNeuralNets: get_network
 using SymbolicIndexingInterface: getu, getp
 using Zygote, ForwardDiff, Enzyme, LinearAlgebra, Statistics, ADTypes, ComponentArrays
 
+struct CalibrationLayer <: Lux.AbstractLuxLayer end
+Lux.initialstates(::AbstractRNG, ::CalibrationLayer) = (; bias = Float32[0.125])
+(::CalibrationLayer)(x, p, ::NamedTuple{()}) = (x .+ 0.125f0, (;))
+(::CalibrationLayer)(x, p, st::NamedTuple{(:bias,), Tuple{Vector{T}}}) where {T} =
+    (x .+ st.bias, st)
+
 @parameters x y
 @variables u(..)
 Dx = Differential(x)
@@ -260,6 +266,25 @@ end
     phi = NeuralPDE.trial_function(rnet, rprob.u0)
     X64 = Float64.(X)
     @test phi(X64) ≈ first(Lux.apply(rnn, X64, ComponentArray{Float64}(rps), rst))
+end
+
+@testset "nonperiodic vector state keeps its Lux dispatch" begin
+    @parameters s
+    @variables v(..)
+    @named calibration_system = PDESystem(
+        [v(s) ~ s], [], [s ∈ Interval(0.0, 1.0)], [s], [v(s)]
+    )
+    chain = Chain(CalibrationLayer(), Dense(1 => 1))
+    prob = discretize(
+        calibration_system,
+        PhysicsInformedNN(chain, GridTraining(0.25); init_params = [2.0, 0.125], rng = Xoshiro(1))
+    )
+    net = only(pinn_metadata(prob).networks)
+    model = get_network(getdefault(net.NN))
+    @test model.st.layer_1.bias isa Vector{Float64}
+    phi = NeuralPDE.trial_function(net, prob.u0)
+    @test phi([0.25 1.0]) ≈ [0.875 2.375]
+    @test prob.f(prob.u0, prob.p) ≈ 0.890625
 end
 
 optimization_reactant_loaded = try

@@ -260,8 +260,9 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
   `PDESystem`. A single layer with several dependent variables is treated as one shared
   network whose `i`-th output is the `i`-th dependent variable. Each evaluation uses the
   initialized Lux state in inference mode and discards the returned state. Floating-point
-  state arrays, such as the frequencies in `Boltz.Layers.PeriodicEmbedding`, are converted
-  to the network parameter element type.
+  state arrays are converted to the network parameter element type without changing their
+  array type. Frequencies in `Boltz.Layers.PeriodicEmbedding` use an immutable
+  representation so that Enzyme can treat them as constant state.
 * `strategy`: the [`AbstractTrainingStrategy`](@ref) that chooses the collocation points
   and the reduction of the pointwise residuals.
 

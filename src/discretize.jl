@@ -310,23 +310,64 @@ Base.size(::FixedStateVector{N}) where {N} = (N,)
 Base.getindex(x::FixedStateVector, i::Int) = x.values[i]
 Base.getindex(::FixedStateVector{N, Float32, Val{values}}, i::Int) where {N, values} = values[i]
 
-_prepare_fixed_state(::Type{T}, x::Tuple) where {T} = map(v -> _prepare_fixed_state(T, v), x)
-function _prepare_fixed_state(::Type{T}, x::NamedTuple{names}) where {T, names}
+function _fixed_state_vector(layer, ::Type{T}, field, x::Vector{<:AbstractFloat}) where {T}
+    return convert(Vector{T}, x)
+end
+
+function _prepare_fixed_state_entry(
+        layer, ::Type{T}, field::Val, value::Vector{<:AbstractFloat}
+    ) where {T}
+    return _fixed_state_vector(layer, T, field, value)
+end
+function _prepare_fixed_state_entry(layer, ::Type{T}, ::Val, value) where {T}
+    return _prepare_fixed_state(layer, T, value)
+end
+
+function _prepare_fixed_state(layer, ::Type{T}, x::Tuple) where {T}
+    return map(v -> _prepare_fixed_state(layer, T, v), x)
+end
+function _prepare_fixed_state(layer, ::Type{T}, x::NamedTuple{names}) where {T, names}
     values_in_testmode = map(names, values(x)) do name, value
         if name === :training && value isa Union{Bool, Val{true}, Val{false}}
             return Val(false)
         end
-        return _prepare_fixed_state(T, value)
+        return _prepare_fixed_state_entry(layer, T, Val(name), value)
     end
     return NamedTuple{names}(values_in_testmode)
 end
-function _prepare_fixed_state(::Type{T}, x::Vector{<:AbstractFloat}) where {T}
-    return FixedStateVector{length(x), T}(Tuple(T.(x)))
+function _prepare_fixed_state(
+        layers::NamedTuple{names}, ::Type{T}, x::NamedTuple{names}
+    ) where {T, names}
+    values_in_testmode = map(names) do name
+        return _prepare_fixed_state(getfield(layers, name), T, getfield(x, name))
+    end
+    return NamedTuple{names}(values_in_testmode)
 end
-function _prepare_fixed_state(::Type{T}, x::AbstractArray{<:AbstractFloat}) where {T}
+function _prepare_fixed_state(
+        layer::LuxCore.AbstractLuxContainerLayer{fields}, ::Type{T}, x::NamedTuple{fields}
+    ) where {T, fields}
+    values_in_testmode = map(fields) do field
+        return _prepare_fixed_state(getfield(layer, field), T, getfield(x, field))
+    end
+    return NamedTuple{fields}(values_in_testmode)
+end
+function _prepare_fixed_state(
+        layer::LuxCore.AbstractLuxWrapperLayer{field}, ::Type{T}, x::NamedTuple
+    ) where {T, field}
+    return _prepare_fixed_state(getfield(layer, field), T, x)
+end
+function _prepare_fixed_state(
+        layer::LuxCore.AbstractLuxWrapperLayer{field}, ::Type{T}, x
+    ) where {T, field}
+    return _prepare_fixed_state(getfield(layer, field), T, x)
+end
+function _prepare_fixed_state(layer, ::Type{T}, x::Vector{<:AbstractFloat}) where {T}
+    return _fixed_state_vector(layer, T, nothing, x)
+end
+function _prepare_fixed_state(layer, ::Type{T}, x::AbstractArray{<:AbstractFloat}) where {T}
     return convert(AbstractArray{T}, x)
 end
-_prepare_fixed_state(::Type, x) = x
+_prepare_fixed_state(layer, ::Type, x) = x
 
 _stateless_state(layer) = NamedTuple()
 _stateless_state(layers::NamedTuple) = map(_stateless_state, layers)
@@ -342,7 +383,7 @@ end
 function with_fixed_state(chain, rng, ::Type{T}) where {T}
     st = LuxCore.initialstates(rng, chain)
     isequal(st, _stateless_state(chain)) && return chain
-    return FixedStateLayer(chain, _prepare_fixed_state(T, st))
+    return FixedStateLayer(chain, _prepare_fixed_state(chain, T, st))
 end
 
 function symbolic_network(chain, name, n_in, nout, T, init, rng)
