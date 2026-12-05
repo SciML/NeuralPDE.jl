@@ -161,6 +161,49 @@ end
 
 @register_symbolic (ρ::SDEInitialDensity)(x)
 
+function _sdepinn_enclosed_mass(distrib, x_0, x_end)
+    lower_cdf = Distributions.cdf(distrib, x_0)
+    if lower_cdf > 0.5
+        return Distributions.ccdf(distrib, x_0) - Distributions.ccdf(distrib, x_end)
+    end
+    return Distributions.cdf(distrib, x_end) - lower_cdf
+end
+
+"""
+    _sdepinn_condition_initial_distribution(distrib, x_0, x_end)
+
+Condition a scalar initial distribution on the spatial domain. The reflecting-boundary
+Fokker-Planck problem carries unit mass inside `[x_0, x_end]`; using the unconditioned
+density of a distribution with mass outside the domain would otherwise impose an initial
+condition whose integral is incompatible with that normalization.
+"""
+function _sdepinn_condition_initial_distribution(distrib, x_0, x_end)
+    mass = try
+        _sdepinn_enclosed_mass(distrib, x_0, x_end)
+    catch err
+        err isa InterruptException && rethrow()
+        throw(
+            ArgumentError(
+                "could not compute the initial distribution mass inside " *
+                    "[$(x_0), $(x_end)] for $(repr(distrib)): $(sprint(showerror, err))"
+            )
+        )
+    end
+    mass > zero(mass) || throw(
+        ArgumentError(
+            "the initial distribution $(repr(distrib)) has zero mass inside " *
+                "[$(x_0), $(x_end)]"
+        )
+    )
+    isone(mass) && return distrib
+    return Distributions.truncated(distrib, x_0, x_end)
+end
+
+function _sdepinn_initial_distribution(prob, alg::SDEPINN)
+    prob.u0 isa Number || return alg.distrib
+    return _sdepinn_condition_initial_distribution(alg.distrib, alg.x_0, alg.x_end)
+end
+
 struct _NormLossAlg{A, T}
     alg::A
     breakpoints::Vector{T}
@@ -291,6 +334,7 @@ function _sdepinn_pdesystem(prob, alg::SDEPINN)
     reflective_bc = true
 
     (; x_0, x_end, distrib) = alg
+    initial_distrib = _sdepinn_initial_distribution(prob, alg)
 
     # Define FP PDE
     @parameters X, T
@@ -309,7 +353,7 @@ function _sdepinn_pdesystem(prob, alg::SDEPINN)
     # IC symbolic equation form. For a scalar state the initial density is enforced on the
     # whole spatial domain at t₀; the point condition at `u0` alone leaves it undetermined.
     f_icloss = if u0 isa Number
-        (p̂(X, t₀) - SDEInitialDensity(distrib)(X) ~ P(0),)
+        (p̂(X, t₀) - SDEInitialDensity(initial_distrib)(X) ~ P(0),)
     else
         (p̂(u0[i], t₀) .- Distributions.pdf(distrib[i], u0[i]) ~ P(0) for i in 1:length(u0))
     end
@@ -379,11 +423,12 @@ function SciMLBase.__solve(
     t₀, t₁ = tspan
 
     (;
-        x_0, x_end, Nt, dx, λ_norm, distrib, optimalg, norm_loss_alg,
+        x_0, x_end, Nt, dx, λ_norm, optimalg, norm_loss_alg,
         initial_parameters, rng, adtype, chain,
     ) = alg
 
-    norm_loss_alg = resolve_norm_loss_alg(norm_loss_alg, x_0, x_end, distrib)
+    initial_distrib = _sdepinn_initial_distribution(prob, alg)
+    norm_loss_alg = resolve_norm_loss_alg(norm_loss_alg, x_0, x_end, initial_distrib)
 
     dt = (t₁ - t₀) / Nt
     ts = collect(t₀:dt:t₁)
