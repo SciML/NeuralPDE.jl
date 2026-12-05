@@ -381,6 +381,39 @@ end
     @test !occursin("nn_vcat", string(pinn_metadata(pprob).blocks[1].residual))
 end
 
+@testset "reflected argument resolves its free independent variable" begin
+    # Exact trial field v(t) = a t, so v(1 - t) = a(1 - t) and Dt(v(1 - t)) = -a.
+    # The reflected argument is a composition, not an independent variable: the
+    # variable map must resolve the domain and network input slot through declared `t`.
+    @parameters t a
+    @variables v(..)
+    Dt = Differential(t)
+    domains = [t ∈ Interval(0.0, 1.0)]
+    @named reflected = PDESystem(
+        [Dt(v(1 - t)) ~ -a], [v(0.0) ~ 0.0], domains, [t], [v(t)], [a]
+    )
+    chain = Chain(Dense(1, 1))
+    aval = 3.0
+    disc = PhysicsInformedNN(
+        chain, GridTraining(0.25); init_params = [aval, 0.0], rng = Xoshiro(12)
+    )
+    vop = operation(Symbolics.unwrap(v(t)))
+    vmap = NeuralPDE.PDEBase.VariableMap(reflected, disc)
+    @test isequal(only(vmap.args[vop]), Symbolics.unwrap(t))
+    @test isequal(only(vmap.x̄), Symbolics.unwrap(t))
+    @test haskey(vmap.intervals, Symbolics.unwrap(t))
+    @test !any(k -> isequal(k, Symbolics.unwrap(1 - t)), keys(vmap.intervals))
+
+    sdisc = symbolic_discretize(reflected, disc)
+    md = pinn_metadata(sdisc)
+    @test isequal(only(md.varmap.args[vop]), Symbolics.unwrap(t))
+    @test isequal(only(only(md.networks).args), Symbolics.unwrap(t))
+    @test isequal(get_domain(md.pdesys), get_domain(reflected))
+    prob = discretize(reflected, disc; p = [a => aval])
+    residual = getu(prob, pinn_metadata(prob).blocks[1].residual)(prob)
+    @test maximum(abs, residual) < 1.0e-8
+end
+
 @testset "discretization leaves the caller's domains untouched" begin
     @parameters x y τ
     @variables u(..)
