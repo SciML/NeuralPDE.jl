@@ -290,13 +290,13 @@ end
     # shift of `Dx` translates the literal slot as well as the argument `2x`. Declared
     # signature u(x, y) so the literal occupies the differentiated slot; exact network
     # u(a, b) = 3a + 5b ⇒ u(ε, 2(x + ε)) = 3ε + 10(x + ε) ⇒ Dx = 3 + 10 = 13. The same
-    # value results when the domain of `2x` is declared explicitly or synthesized.
+    # value results when a domain for `2x` is declared explicitly; it is not required.
     @parameters y
     chain_xy = Chain(Dense(2, 1))
     init_xy = [3.0, 5.0, 0.0]
     xy_domains = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
     @testset "Dx(u(0, 2x)) with $label domains" for (label, doms) in [
-            ("synthesized", xy_domains),
+            ("coordinate", xy_domains),
             ("explicit 2x", vcat(xy_domains, [(2x) ∈ Interval(0.0, 2.0)])),
         ]
         @named litgen = PDESystem(
@@ -425,7 +425,8 @@ end
     disc = PhysicsInformedNN(chain, GridTraining(0.25); init_params = init, rng = Xoshiro(11))
     residual(prob) = getu(prob, pinn_metadata(prob).blocks[1].residual)(prob)
 
-    # `2x` and the integration variable `τ` are synthesized for the discretization only.
+    # `2x` is a composed evaluation argument and `τ` is bound by the integral; neither
+    # is an independent variable needing a domain.
     @testset "$label" for (label, eqs) in [
             ("shifted-literal derivative", [Dx(u(0.0, 2x)) ~ 13.0]),
             ("integral over a scaled call", [I(u(0.0, 2y)) ~ 10y]),
@@ -440,12 +441,11 @@ end
             r = residual(prob)
             @test r ≈ zeros(size(r)) atol = 1.0e-7
         end
-        # The discretization-local system keeps the name and parameters, and only gains
-        # the synthesized entries.
+        # The discretization-local system keeps the name, parameters and declared domains.
         local_sys = pinn_metadata(discretize(sys, disc)).pdesys
         @test getfield(local_sys, :name) === getfield(sys, :name)
         @test isequal(get_ps(local_sys), get_ps(sys))
-        @test length(get_domain(local_sys)) > length(saved)
+        @test isequal(get_domain(local_sys), saved)
     end
 
     # A declared collocation axis without a domain is reported, not synthesized, and the
