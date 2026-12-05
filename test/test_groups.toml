@@ -41,6 +41,10 @@ timeout = 240
 [NNODE]
 versions = ["1.11", "lts"]
 
+[Reactant]
+versions = ["1.11", "lts"]
+timeout = 300
+
 [PINOODE]
 versions = ["1.11", "lts"]
 
