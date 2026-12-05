@@ -412,6 +412,25 @@ end
     prob = discretize(reflected, disc; p = [a => aval])
     residual = getu(prob, pinn_metadata(prob).blocks[1].residual)(prob)
     @test maximum(abs, residual) < 1.0e-8
+
+    # Both calls share the declared signature `v(t)`; the map must still hold `v` and `t`
+    # when no boundary condition mentions them. The residual is v(1 - t) - v(t) = a(1 - 2t).
+    @named symmetric = PDESystem([v(1 - t) ~ v(t)], Equation[], domains, [t], [v(t)])
+    sprob = discretize(symmetric, disc)
+    smd = pinn_metadata(sprob)
+    @test haskey(smd.varmap.args, vop)
+    @test isequal(smd.varmap.x̄, [Symbolics.unwrap(t)])
+    block = only(smd.blocks)
+    ts = vec(sprob.ps[block.xs])
+    @test vec(getu(sprob, block.residual)(sprob)) ≈ aval .* (1 .- 2 .* ts)
+
+    @parameters x y
+    @variables w(..)
+    @named partial = PDESystem(
+        [w(x, 1 - y) ~ w(x, y)], Equation[], [x ∈ Interval(0.0, 1.0)], [x, y], [w(x, y)]
+    )
+    disc2d = PhysicsInformedNN(Chain(Dense(2, 1)), GridTraining(0.25); rng = Xoshiro(13))
+    @test_throws "Could not find domain for variable y" symbolic_discretize(partial, disc2d)
 end
 
 @testset "discretization leaves the caller's domains untouched" begin
