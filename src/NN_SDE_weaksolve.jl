@@ -197,7 +197,22 @@ function _sdepinn_condition_initial_distribution(distrib, x_0, x_end)
         )
     )
     isone(mass) && return distrib
-    return Distributions.truncated(distrib, x_0, x_end)
+    return _sdepinn_truncate(distrib, x_0, x_end)
+end
+
+_sdepinn_truncate(distrib, x_0, x_end) = Distributions.truncated(distrib, x_0, x_end)
+
+# A conditioned mixture stays a mixture, so that the initial grid and the normalization
+# quadrature still see how narrow each component is.
+function _sdepinn_truncate(distrib::Distributions.AbstractMixtureModel, x_0, x_end)
+    components = Distributions.components(distrib)
+    weights = Distributions.probs(distrib) .*
+        _sdepinn_enclosed_mass.(components, x_0, x_end)
+    inside = findall(>(0), weights)
+    conditioned = [
+        _sdepinn_condition_initial_distribution(components[i], x_0, x_end) for i in inside
+    ]
+    return Distributions.MixtureModel(conditioned, weights[inside] ./ sum(weights[inside]))
 end
 
 function _sdepinn_initial_distribution(prob, alg::SDEPINN)

@@ -94,3 +94,15 @@ end
     )
     @test_throws ArgumentError NeuralPDE._sdepinn_pdesystem(prob, zero_mass_alg)
 end
+
+# A third of the mass is outside [-1, 1], so the mixture is conditioned. Both peaks left in
+# the domain are 50 standard deviations from its ends and far narrower than `dx`.
+@testset "SDEPINN resolves narrow mixture components after conditioning" begin
+    peaks = (Normal(-0.5, 0.01), Normal(0.5, 0.01))
+    distrib = MixtureModel([peaks..., Normal(5.0, 0.01)])
+    data = initial_condition_data(distrib, -1.0, 1.0; dx = 0.05)
+    targets = 0.5 .- data.residuals # the fixed "network" is 1/2
+    @test targets ≈ (pdf.(peaks[1], data.xs) .+ pdf.(peaks[2], data.xs)) ./ 2
+    grid_step = data.xs[2] - data.xs[1]
+    @test grid_step * sum(targets) ≈ 1
+end
