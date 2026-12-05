@@ -39,6 +39,23 @@ end
     @test_throws ArgumentError PhysicsInformedNN(chain, GridTraining(0.1); boundary_policy = :foo)
 end
 
+@testset "nested boundary literal pins the PDE grid" begin
+    @parameters x y
+    @variables u(..)
+    Dx = Differential(x)
+    eq = Dx(u(x, y)) ~ 0.0
+    bcs = [u(u(0, y), y) ~ 0.0]
+    domains = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    @named pde_system = PDESystem(eq, bcs, domains, [x, y], [u(x, y)])
+    chain = Chain(Dense(2, 4, tanh), Dense(4, 1))
+    disc = PhysicsInformedNN(chain, GridTraining(0.25))
+    md = pinn_metadata(symbolic_discretize(pde_system, disc))
+    pde_block = md.blocks[1]
+    @test 0.0 in pde_block.pinned[1]
+    X, _ = NeuralPDE.sample_points(disc.strategy, pde_block, Xoshiro(1))
+    @test !any(==(0.0), X[1, :])
+end
+
 @testset "unsupported constructs give clear errors" begin
     @parameters x
     @variables u(..)
