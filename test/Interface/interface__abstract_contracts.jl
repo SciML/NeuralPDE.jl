@@ -83,6 +83,12 @@ end
 
         @test only(loss([2.0])) ≈ 4 / 3
         @test derivative(t -> only(loss([t])), 2.0) ≈ 4 / 3
+
+        parameters = (w = [2.0],)
+        container_loss = NeuralPDE.get_loss_function(
+            parameters, (x, θ) -> θ.w .* x, [0.0], [1.0], Float64, strategy
+        )
+        @test only(container_loss(parameters)) ≈ 4 / 3
         @test calls[] > 0
     end
 
