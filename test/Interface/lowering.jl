@@ -5,6 +5,12 @@ using ModelingToolkitNeuralNets: get_network
 using SymbolicIndexingInterface: getu, getp
 using Zygote, ForwardDiff, Enzyme, LinearAlgebra, Statistics, ADTypes, ComponentArrays
 
+struct CalibrationLayer <: Lux.AbstractLuxLayer end
+Lux.initialstates(::AbstractRNG, ::CalibrationLayer) = (; bias = Float32[0.125])
+(::CalibrationLayer)(x, p, ::NamedTuple{()}) = (x .+ 0.125f0, (;))
+(::CalibrationLayer)(x, p, st::NamedTuple{(:bias,), Tuple{Vector{T}}}) where {T} =
+    (x .+ st.bias, st)
+
 @parameters x y
 @variables u(..)
 Dx = Differential(x)
@@ -214,6 +220,27 @@ end
         nprob = discretize(pde_system, PhysicsInformedNN(chain, GridTraining(0.1); init_params = init))
         @test nprob.u0 == collect(ps)
     end
+end
+
+@testset "ordinary vector state in nonperiodic layers" begin
+    @parameters s
+    @variables v(..)
+    @named field_system = PDESystem(
+        [v(s) ~ s], [], [s ∈ Interval(0.0, 1.0)], [s], [v(s)]
+    )
+    calibration_chain = Chain(CalibrationLayer(), Dense(1 => 1))
+    ps = ComponentArray{Float64}(Lux.initialparameters(Xoshiro(8), calibration_chain))
+    ps.layer_2.weight .= 2
+    ps.layer_2.bias .= 0.125
+    prob = discretize(
+        field_system,
+        PhysicsInformedNN(
+            calibration_chain, GridTraining(0.25); init_params = ps, rng = Xoshiro(8)
+        )
+    )
+    phi = NeuralPDE.trial_function(only(pinn_metadata(prob).networks), prob.u0)
+    @test phi([0.25 1.0]) ≈ [0.875 2.375]
+    @test prob.f(prob.u0, prob.p) ≈ 0.890625
 end
 
 @testset "initialized Lux state and intermediate metadata" begin
