@@ -290,13 +290,13 @@ end
     # shift of `Dx` translates the literal slot as well as the argument `2x`. Declared
     # signature u(x, y) so the literal occupies the differentiated slot; exact network
     # u(a, b) = 3a + 5b ⇒ u(ε, 2(x + ε)) = 3ε + 10(x + ε) ⇒ Dx = 3 + 10 = 13. The same
-    # value results when the domain of `2x` is declared explicitly or synthesized.
+    # value results when a domain for `2x` is declared explicitly; it is not required.
     @parameters y
     chain_xy = Chain(Dense(2, 1))
     init_xy = [3.0, 5.0, 0.0]
     xy_domains = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
     @testset "Dx(u(0, 2x)) with $label domains" for (label, doms) in [
-            ("synthesized", xy_domains),
+            ("coordinate", xy_domains),
             ("explicit 2x", vcat(xy_domains, [(2x) ∈ Interval(0.0, 2.0)])),
         ]
         @named litgen = PDESystem(
@@ -381,6 +381,80 @@ end
     @test !occursin("nn_vcat", string(pinn_metadata(pprob).blocks[1].residual))
 end
 
+@testset "reflected argument resolves its free independent variable" begin
+    # Exact trial field v(t) = a t, so v(1 - t) = a(1 - t) and Dt(v(1 - t)) = -a.
+    # The reflected argument is a composition, not an independent variable: the
+    # variable map must resolve the domain and network input slot through declared `t`.
+    @parameters t a
+    @variables v(..)
+    Dt = Differential(t)
+    domains = [t ∈ Interval(0.0, 1.0)]
+    @named reflected = PDESystem(
+        [Dt(v(1 - t)) ~ -a], [v(0.0) ~ 0.0], domains, [t], [v(t)], [a]
+    )
+    chain = Chain(Dense(1, 1))
+    aval = 3.0
+    disc = PhysicsInformedNN(
+        chain, GridTraining(0.25); init_params = [aval, 0.0], rng = Xoshiro(12)
+    )
+    vop = operation(Symbolics.unwrap(v(t)))
+    vmap = NeuralPDE.PDEBase.VariableMap(reflected, disc)
+    @test isequal(only(vmap.args[vop]), Symbolics.unwrap(t))
+    @test isequal(only(vmap.x̄), Symbolics.unwrap(t))
+    @test haskey(vmap.intervals, Symbolics.unwrap(t))
+    @test !any(k -> isequal(k, Symbolics.unwrap(1 - t)), keys(vmap.intervals))
+
+    sdisc = symbolic_discretize(reflected, disc)
+    md = pinn_metadata(sdisc)
+    @test isequal(only(md.varmap.args[vop]), Symbolics.unwrap(t))
+    @test isequal(only(only(md.networks).args), Symbolics.unwrap(t))
+    @test isequal(get_domain(md.pdesys), get_domain(reflected))
+    prob = discretize(reflected, disc; p = [a => aval])
+    residual = getu(prob, pinn_metadata(prob).blocks[1].residual)(prob)
+    @test maximum(abs, residual) < 1.0e-8
+
+    # Both calls share the declared signature `v(t)`; the map must still hold `v` and `t`
+    # when no boundary condition mentions them. The residual is v(1 - t) - v(t) = a(1 - 2t).
+    @named symmetric = PDESystem([v(1 - t) ~ v(t)], Equation[], domains, [t], [v(t)])
+    sprob = discretize(symmetric, disc)
+    smd = pinn_metadata(sprob)
+    @test haskey(smd.varmap.args, vop)
+    @test isequal(smd.varmap.x̄, [Symbolics.unwrap(t)])
+    block = only(smd.blocks)
+    ts = vec(sprob.ps[block.xs])
+    @test vec(getu(sprob, block.residual)(sprob)) ≈ aval .* (1 .- 2 .* ts)
+
+    @parameters x y
+    @variables w(..)
+    @named partial = PDESystem(
+        [w(x, 1 - y) ~ w(x, y)], Equation[], [x ∈ Interval(0.0, 1.0)], [x, y], [w(x, y)]
+    )
+    disc2d = PhysicsInformedNN(Chain(Dense(2, 1)), GridTraining(0.25); rng = Xoshiro(13))
+    @test_throws "Could not find domain for variable y" symbolic_discretize(partial, disc2d)
+end
+
+@testset "reflected argument of a complex-valued variable" begin
+    # PDEBase splits `z` into real and imaginary networks. The exact trial field
+    # z(t) = (0.4t + 0.1) + (0.2t + 0.3)im gives Dt(z(1 - t)) = -0.4 - 0.2im.
+    @parameters t
+    @variables z(..)::Complex
+    Dt = Differential(t)
+    @named reflected = PDESystem(
+        [Dt(z(1 - t)) ~ -0.4 - 0.2im], [z(0.0) ~ 0.1 + 0.3im],
+        [t ∈ Interval(0.0, 1.0)], [t], [z(t)]
+    )
+    disc = PhysicsInformedNN(
+        [Chain(Dense(1, 1)), Chain(Dense(1, 1))], GridTraining(0.25);
+        init_params = [[0.4, 0.1], [0.2, 0.3]], rng = Xoshiro(14)
+    )
+    prob = discretize(reflected, disc)
+    blocks = pinn_metadata(prob).blocks
+    @test length(blocks) == 4
+    for block in blocks
+        @test maximum(abs, getu(prob, block.residual)(prob)) < 1.0e-8
+    end
+end
+
 @testset "discretization leaves the caller's domains untouched" begin
     @parameters x y τ
     @variables u(..)
@@ -392,7 +466,8 @@ end
     disc = PhysicsInformedNN(chain, GridTraining(0.25); init_params = init, rng = Xoshiro(11))
     residual(prob) = getu(prob, pinn_metadata(prob).blocks[1].residual)(prob)
 
-    # `2x` and the integration variable `τ` are synthesized for the discretization only.
+    # `2x` is a composed evaluation argument and `τ` is bound by the integral; neither
+    # is an independent variable needing a domain.
     @testset "$label" for (label, eqs) in [
             ("shifted-literal derivative", [Dx(u(0.0, 2x)) ~ 13.0]),
             ("integral over a scaled call", [I(u(0.0, 2y)) ~ 10y]),
@@ -407,12 +482,11 @@ end
             r = residual(prob)
             @test r ≈ zeros(size(r)) atol = 1.0e-7
         end
-        # The discretization-local system keeps the name and parameters, and only gains
-        # the synthesized entries.
+        # The discretization-local system keeps the name, parameters and declared domains.
         local_sys = pinn_metadata(discretize(sys, disc)).pdesys
         @test getfield(local_sys, :name) === getfield(sys, :name)
         @test isequal(get_ps(local_sys), get_ps(sys))
-        @test length(get_domain(local_sys)) > length(saved)
+        @test isequal(get_domain(local_sys), saved)
     end
 
     # A declared collocation axis without a domain is reported, not synthesized, and the
