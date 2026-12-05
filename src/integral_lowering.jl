@@ -6,14 +6,16 @@
 
 # PDEBase derives the independent variables of a system from the arguments of
 # dependent-variable calls, so an integrating variable like `τ` in
-# `Integral(τ in [0, t])(x(τ))` would demand a domain. Declare an infinite one for
-# every integrating variable missing one; it is never sampled because integrating
-# variables are bound, not free.
+# `Integral(τ in [0, t])(x(τ))`, or a general argument like `2x` in `u(2x)`,
+# would demand a domain. `_declare_missing_domains` returns a discretization-local copy
+# of the system with an infinite domain for every such missing entry; these are never
+# sampled as free collocation coordinates (`s.ivs` comes from the declared independent
+# variables). The caller's `PDESystem` is never modified.
 function SciMLBase.symbolic_discretize(
         pdesys::PDESystem, disc::PhysicsInformedNN; checks = true
     )
     expanded, packing = expand_array_arguments(pdesys)
-    _declare_integral_variables(expanded)
+    expanded = _declare_missing_domains(expanded)
     _check_grid_spacing(disc, packing)
     return task_local_storage(_PACKING_TLS, packing) do
         invoke(
@@ -25,10 +27,12 @@ function SciMLBase.symbolic_discretize(
 end
 
 # Collect the symbols that need a domain entry for `PDEBase.VariableMap`: the
-# integrating variables of every `Integral`, plus the non-constant arguments of
-# dependent-variable calls inside integrands (a call like `x(t - τ)` registers
-# `t - τ` as an independent variable otherwise).
-function _collect_integral_vars!(found, ex, dvops, inside = false)
+# integrating variables of every `Integral`, plus the auxiliary arguments of
+# dependent-variable calls (a call like `u(2x)` or `x(t - τ)` registers the argument
+# expression as an independent variable otherwise). The declared independent variables
+# `ivs` are collocation axes, not auxiliary entries: a missing domain for one is
+# reported by PDEBase rather than papered over here.
+function _collect_missing_domains!(found, ex, dvops, ivs)
     ex = unwrap(ex)
     iscall(ex) || return found
     op = operation(ex)
@@ -38,25 +42,28 @@ function _collect_integral_vars!(found, ex, dvops, inside = false)
         end
         lbs, ubs = _integral_bounds(op.domain.domain)
         for b in vcat(lbs, ubs)
-            _collect_integral_vars!(found, b, dvops, inside)
+            _collect_missing_domains!(found, b, dvops, ivs)
         end
-        inside = true
-    elseif inside && any(d -> isequal(d, op), dvops)
+    elseif any(d -> isequal(d, op), dvops)
         for a in arguments(ex)
             a = unwrap(a)
             SymbolicUtils.unwrap_const(a) isa Number && continue
+            any(x -> isequal(x, a), ivs) && continue
             any(x -> isequal(x, a), found) || push!(found, a)
         end
     end
     for a in arguments(ex)
-        _collect_integral_vars!(found, a, dvops, inside)
+        _collect_missing_domains!(found, a, dvops, ivs)
     end
     return found
 end
 
-function _declare_integral_variables(pdesys)
+# Return `pdesys` itself when every entry has a domain; otherwise a rebuilt system (the
+# reconstruction `expand_array_arguments` uses) whose domains are a new vector, or a new
+# tuple when the caller declared a tuple, extended with the missing entries.
+function _declare_missing_domains(pdesys)
     dom = get_domain(pdesys)
-    dom isa AbstractVector || return
+    dom isa Union{AbstractVector, Tuple} || return pdesys
     have = Any[]
     for d in dom
         vars = unwrap(d.variables)
@@ -67,15 +74,22 @@ function _declare_integral_variables(pdesys)
         end
     end
     dvops = Any[operation(unwrap(dv)) for dv in get_dvs(pdesys)]
+    ivs = Any[unwrap(x) for x in get_ivs(pdesys)]
+    declared = Any[]
     for eqs in (get_eqs(pdesys), get_bcs(pdesys)), eq in eqs,
             side in (eq isa Equation ? (eq.lhs, eq.rhs) : (eq,))
-        for v in _collect_integral_vars!(Any[], unwrap(side), dvops)
+        for v in _collect_missing_domains!(Any[], unwrap(side), dvops, ivs)
             any(x -> isequal(x, v), have) && continue
-            push!(dom, wrap(v) ∈ DomainSets.Interval(-Inf, Inf))
+            push!(declared, wrap(v) ∈ DomainSets.Interval(-Inf, Inf))
             push!(have, v)
         end
     end
-    return nothing
+    isempty(declared) && return pdesys
+    extended = dom isa Tuple ? (dom..., declared...) : vcat(dom, declared)
+    return _rebuild_pdesys(
+        pdesys, get_eqs(pdesys), get_bcs(pdesys), extended, get_ivs(pdesys),
+        get_dvs(pdesys), getfield(pdesys, :analytic)
+    )
 end
 
 """
