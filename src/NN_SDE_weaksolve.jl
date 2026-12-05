@@ -204,6 +204,99 @@ function _sdepinn_initial_distribution(prob, alg::SDEPINN)
     return _sdepinn_condition_initial_distribution(alg.distrib, alg.x_0, alg.x_end)
 end
 
+"""
+    _SDEGridTraining(dx, initial_dx)
+
+Grid training for `SDEPINN`: PDE and endpoint-flux blocks use `dx`, while the scalar
+initial-density block uses an open midpoint grid no coarser than `initial_dx`.
+"""
+struct _SDEGridTraining{D, S} <: AbstractTrainingStrategy
+    dx::D
+    initial_dx::S
+end
+
+_sdepinn_initial_block(kind, ivpos) =
+    kind == :bc && length(ivpos) == 1 && only(ivpos) == 1
+
+function _sdepinn_open_axis(lb, ub, base_dx, initial_dx, ::Type{T}) where {T}
+    base_dx = T(base_dx)
+    initial_dx = min(base_dx, T(initial_dx))
+    width = ub - lb
+    base_count = length(collect(T, lb:base_dx:ub))
+    npoints = max(ceil(Int, width / initial_dx), base_count)
+    step = T(width / npoints)
+    return T[lb + (j - one(T) / 2) * step for j in 1:npoints]
+end
+
+function grid_axes(strategy::_SDEGridTraining, kind, ivpos, bounds, pinned)
+    if _sdepinn_initial_block(kind, ivpos)
+        lb, ub = bounds
+        T = eltype(lb)
+        return map(eachindex(ivpos)) do i
+            base_dx = strategy.dx isa Number ? strategy.dx : strategy.dx[ivpos[i]]
+            _sdepinn_open_axis(lb[i], ub[i], base_dx, strategy.initial_dx, T)
+        end
+    end
+    return grid_axes(GridTraining(strategy.dx), kind, ivpos, bounds, pinned)
+end
+
+function collocation_count(strategy::_SDEGridTraining, kind, ivpos, bounds, pinned)
+    isempty(ivpos) && return 1
+    return prod(length, grid_axes(strategy, kind, ivpos, bounds, pinned))
+end
+
+function sample_points(strategy::_SDEGridTraining, block::ResidualBlock, rng)
+    axes_ = grid_axes(strategy, block.kind, block.ivpos, block.bounds, block.pinned)
+    return _product_matrix(axes_), nothing
+end
+
+function _sdepinn_iqr_scale(distrib)
+    quartiles = try
+        (Distributions.quantile(distrib, 0.25), Distributions.quantile(distrib, 0.75))
+    catch err
+        err isa InterruptException && rethrow()
+        return nothing
+    end
+    all(isfinite, quartiles) || return nothing
+    iqr = quartiles[2] - quartiles[1]
+    iqr > zero(iqr) || return nothing
+    gaussian_iqr = 2 * Distributions.quantile(Distributions.Normal(), 0.75)
+    return iqr / gaussian_iqr
+end
+
+function _sdepinn_distribution_scale(distrib)
+    scales = filter(!isnothing, Any[_sdepinn_iqr_scale(distrib)])
+    if distrib isa Distributions.AbstractMixtureModel
+        for (component, weight) in zip(Distributions.components(distrib), Distributions.probs(distrib))
+            weight > 0 || continue
+            scale = _sdepinn_iqr_scale(component)
+            scale === nothing || push!(scales, scale)
+        end
+    end
+    isempty(scales) && return nothing
+    return minimum(scales)
+end
+
+function _sdepinn_initial_dx(distrib, dx)
+    scale = _sdepinn_distribution_scale(distrib)
+    scale === nothing && return float(dx)
+    initial_dx = scale / 4
+    isfinite(initial_dx) && initial_dx > zero(initial_dx) || return float(dx)
+    return min(float(dx), initial_dx)
+end
+
+function _sdepinn_training_strategy(prob, alg::SDEPINN)
+    initial_distrib = _sdepinn_initial_distribution(prob, alg)
+    initial_dx = if prob.u0 isa Number
+        _sdepinn_initial_dx(initial_distrib, alg.dx)
+    else
+        alg.dx
+    end
+    t₀, t₁ = prob.tspan
+    dt = (t₁ - t₀) / alg.Nt
+    return _SDEGridTraining([alg.dx, dt], initial_dx)
+end
+
 struct _NormLossAlg{A, T}
     alg::A
     breakpoints::Vector{T}
@@ -458,7 +551,7 @@ function SciMLBase.__solve(
     # Discretization - GridTraining only
     discretization = PhysicsInformedNN(
         chain,
-        GridTraining([dx, dt]);
+        _sdepinn_training_strategy(prob, alg);
         init_params = initial_parameters,
         rng = rng,
         additional_loss = combined_additional
