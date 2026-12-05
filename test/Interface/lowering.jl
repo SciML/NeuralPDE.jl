@@ -433,6 +433,28 @@ end
     @test_throws "Could not find domain for variable y" symbolic_discretize(partial, disc2d)
 end
 
+@testset "reflected argument of a complex-valued variable" begin
+    # PDEBase splits `z` into real and imaginary networks. The exact trial field
+    # z(t) = (0.4t + 0.1) + (0.2t + 0.3)im gives Dt(z(1 - t)) = -0.4 - 0.2im.
+    @parameters t
+    @variables z(..)::Complex
+    Dt = Differential(t)
+    @named reflected = PDESystem(
+        [Dt(z(1 - t)) ~ -0.4 - 0.2im], [z(0.0) ~ 0.1 + 0.3im],
+        [t ∈ Interval(0.0, 1.0)], [t], [z(t)]
+    )
+    disc = PhysicsInformedNN(
+        [Chain(Dense(1, 1)), Chain(Dense(1, 1))], GridTraining(0.25);
+        init_params = [[0.4, 0.1], [0.2, 0.3]], rng = Xoshiro(14)
+    )
+    prob = discretize(reflected, disc)
+    blocks = pinn_metadata(prob).blocks
+    @test length(blocks) == 4
+    for block in blocks
+        @test maximum(abs, getu(prob, block.residual)(prob)) < 1.0e-8
+    end
+end
+
 @testset "discretization leaves the caller's domains untouched" begin
     @parameters x y τ
     @variables u(..)
