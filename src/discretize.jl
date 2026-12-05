@@ -56,7 +56,13 @@ function PDEBase.construct_discrete_space(
         v::PDEBase.VariableMap, pdesys::PDESystem, disc::PhysicsInformedNN
     )
     T = _param_eltype(disc)
-    networks = build_networks(disc, v, pdesys, T)
+    networks = if disc.init_rng === nothing
+        lock(disc.rng_lock) do
+            build_networks(disc, v, pdesys, T, disc.rng)
+        end
+    else
+        build_networks(disc, v, pdesys, T, copy(disc.init_rng))
+    end
     netmap = Dict(net.depvar => net for net in networks)
     ps = _pdesys_params(pdesys)
     param_syms = if disc.param_estim
@@ -194,13 +200,13 @@ end
 unique_networks(networks) = unique(net -> unwrap(net.θ), networks)
 
 """
-    build_networks(disc, v, dvs, T)
+    build_networks(disc, v, pdesys, T, init_rng)
 
 Create one [`TrialNetwork`](@ref) per dependent variable. A vector of chains gives one
 network per dependent variable; a single chain is shared, with its `i`-th output
 representing the `i`-th dependent variable.
 """
-function build_networks(disc::PhysicsInformedNN, v, pdesys, T)
+function build_networks(disc::PhysicsInformedNN, v, pdesys, T, init_rng)
     dvs = v.depvar_ops
     ndv = length(dvs)
     # `v.args` takes the arguments of the last seen call, which for `Integral`
@@ -224,7 +230,6 @@ function build_networks(disc::PhysicsInformedNN, v, pdesys, T)
     )
     networks = TrialNetwork[]
     shared_net = nothing
-    init_rng = copy(disc.init_rng)
     for (i, op) in enumerate(dvs)
         args = get(() -> v.args[op], declared, unwrap(op))
         n_in = length(args)

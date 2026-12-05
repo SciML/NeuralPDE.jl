@@ -267,12 +267,12 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
 * `init_params`: initial network parameters as a flat vector, a Lux parameter
   `NamedTuple` or a `ComponentArray` (one network), or a vector of those (one per
   network). Defaults to `Lux.initialparameters` with `rng`.
-* `rng`: the random number generator used to create separate generators for network
-  initialization and stochastic collocation. A copyable custom generator supplies a
-  separate copy for each use and needs only the draw methods used by the network and
-  training strategy. The standard seeded generators supply distinct seeds for the
-  owned streams. A generator that cannot be copied, such as `RandomDevice`, supplies
-  scalar draws to seed two `Xoshiro` generators.
+* `rng`: the random number generator for network initialization and collocation.
+  Standard seeded generators supply distinct seeds for the owned streams, and
+  `RandomDevice` seeds two `Xoshiro` generators. A copyable custom generator supplies
+  separate copies for initialization and collocation. A custom generator without an
+  independent copy is used directly for both operations, so network initialization
+  also advances the generator used for sampling.
 * `derivative`: the [`AbstractDerivativeLowering`](@ref) used for `Differential`
   operators. Defaults to [`FiniteDifferenceDerivative`](@ref).
 * `param_estim`: when `true`, the parameters of the `PDESystem` are added to the
@@ -326,7 +326,7 @@ sol = solve(prob, Adam(0.01); maxiters = 1000)
     strategy <: AbstractTrainingStrategy
     init_params
     rng <: AbstractRNG
-    init_rng <: AbstractRNG
+    init_rng <: Union{AbstractRNG, Nothing}
     rng_lock::ReentrantLock
     derivative <: AbstractDerivativeLowering
     param_estim::Bool
@@ -350,7 +350,7 @@ function PhysicsInformedNN(
     _check_integral_alg(integral_alg)
     chain = chain isa AbstractArray ? map(_to_lux, chain) : _to_lux(chain)
     init_rng = _owned_rng(rng)
-    sampling_rng = _owned_rng(rng)
+    sampling_rng = init_rng === nothing ? rng : something(_owned_rng(rng), rng)
     return PhysicsInformedNN(
         chain, strategy, init_params, sampling_rng, init_rng, ReentrantLock(), derivative,
         param_estim, additional_loss, boundary_policy, integral_alg, eval_points
@@ -362,6 +362,8 @@ function _owned_rng(rng::Union{Random.TaskLocalRNG, Random.Xoshiro, Random.Merse
     return Random.seed!(copy(rng), seed)
 end
 
+_owned_rng(rng::Random.RandomDevice) = Random.Xoshiro(_rng_seed(rng))
+
 function _owned_rng(rng::AbstractRNG)
     owned = try
         copy(rng)
@@ -369,7 +371,7 @@ function _owned_rng(rng::AbstractRNG)
         err isa MethodError && err.f === copy && err.args === (rng,) || rethrow()
         nothing
     end
-    return owned isa AbstractRNG && owned !== rng ? owned : Random.Xoshiro(_rng_seed(rng))
+    return owned isa AbstractRNG && owned !== rng ? owned : nothing
 end
 
 function _rng_seed(rng)

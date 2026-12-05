@@ -233,7 +233,7 @@ end
         getp(pb, pinn_metadata(pb).blocks[1].xs)(pb)
 end
 
-@testset "non-copyable rng seeds the owned streams once" begin
+@testset "RandomDevice seeds the owned streams once" begin
     ddisc = PhysicsInformedNN(chain, GridTraining(0.1); rng = RandomDevice())
     @test ddisc.rng !== ddisc.init_rng
     @test discretize(pde_system, ddisc).u0 == discretize(pde_system, ddisc).u0
@@ -283,10 +283,18 @@ function pde_points(prob)
     return getp(prob, block.xs)(prob)
 end
 
-@testset "matrix-only Float32 PINN RNG" begin
-    source = MatrixOnlyRNG(Xoshiro(3))
+struct LiveMatrixRNG <: AbstractRNG
+    inner::Xoshiro
+end
+
+Random.rand(rng::LiveMatrixRNG, ::Type{Float32}, m::Int, n::Int) = rand(rng.inner, Float32, m, n)
+
+@testset "$label matrix-only Float32 PINN RNG" for (label, R) in
+    (("copyable", MatrixOnlyRNG), ("noncopyable", LiveMatrixRNG))
+    source = R(Xoshiro(3))
     p1 = float32_stochastic_prob(source)
-    p2 = float32_stochastic_prob(MatrixOnlyRNG(Xoshiro(3)))
+    p2 = float32_stochastic_prob(R(Xoshiro(3)))
+    @test p1.u0 == p2.u0 == Float32[0.5, 0.25]
     initial = copy(pde_points(p1))
     @test initial isa Matrix{Float32}
     @test size(initial) == (2, 16)
@@ -296,7 +304,7 @@ end
     resample!(p2)
     @test pde_points(p1) != initial
     @test pde_points(p1) == pde_points(p2)
-    @test source.inner == Xoshiro(3)
+    @test (source.inner == Xoshiro(3)) == (R === MatrixOnlyRNG)
 end
 
 @testset "Float32 batch PINN RNG across task world ages" begin
@@ -352,10 +360,8 @@ Base.copy(::RejectCopyRNG{false}) = throw(ArgumentError("invalid copy state"))
     source = RejectCopyRNG{true}(Xoshiro(3))
     expected = copy(source.inner)
     d = PhysicsInformedNN(chain, strategy; rng = source)
-    for owned in (d.init_rng, d.rng)
-        high, low = ntuple(_ -> floor(UInt64, ldexp(rand(expected), 32)), 2)
-        @test owned == Xoshiro((high << 32) | low)
-    end
+    @test d.init_rng === nothing
+    @test d.rng === source
     @test source.inner == expected
 end
 
