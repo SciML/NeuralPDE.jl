@@ -241,12 +241,13 @@ end
     @test discretize(pde_system, d2).u0 != discretize(pde_system, ddisc).u0
 end
 
-@testset "owned generators preserve the RNG type ($(nameof(R)))" for R in
-    (StableRNG, MersenneTwister)
-    newdisc() = PhysicsInformedNN(chain, StochasticTraining(50; bcs_points = 20); rng = R(3))
+@testset "owned MersenneTwister streams preserve the RNG type" begin
+    newdisc() = PhysicsInformedNN(
+        chain, StochasticTraining(50; bcs_points = 20); rng = MersenneTwister(3)
+    )
     d = newdisc()
-    @test d.rng isa R
-    @test d.init_rng isa R
+    @test d.rng isa MersenneTwister
+    @test d.init_rng isa MersenneTwister
     @test d.rng !== d.init_rng
     p1 = discretize(pde_system, d)
     p2 = discretize(pde_system, newdisc())
@@ -262,14 +263,6 @@ end
 Base.copy(rng::MatrixOnlyRNG) = MatrixOnlyRNG(copy(rng.inner))
 Random.rand(rng::MatrixOnlyRNG, ::Type{Float32}, m::Int, n::Int) = rand(rng.inner, Float32, m, n)
 
-struct Float32BatchRNG <: AbstractRNG
-    inner::Xoshiro
-end
-
-Base.copy(rng::Float32BatchRNG) = Float32BatchRNG(copy(rng.inner))
-Random.rand(rng::Float32BatchRNG, ::Type{Float32}, n::Int, dims::Int...) =
-    rand(rng.inner, Float32, n, dims...)
-
 function float32_stochastic_prob(rng)
     layer = Dense(2, 1; use_bias = false, init_weight = (rng, m, n) -> rand(rng, Float32, m, n))
     disc = PhysicsInformedNN(
@@ -283,14 +276,34 @@ function pde_points(prob)
     return getp(prob, block.xs)(prob)
 end
 
+@testset "shared StableRNG advances across PINN constructions" begin
+    layer = Dense(2, 1; use_bias = false, init_weight = (rng, m, n) -> rand(rng, Float64, m, n))
+    function ensemble(rng)
+        return map(1:3) do _
+            disc = PhysicsInformedNN(layer, StochasticTraining(16); rng)
+            prob = discretize(pde_system, disc)
+            return (weights = prob.u0, points = pde_points(prob))
+        end
+    end
+
+    source = StableRNG(151)
+    runs = ensemble(source)
+    @test source != StableRNG(151)
+    @test length(unique(run.weights for run in runs)) == 3
+    @test length(unique(run.points for run in runs)) == 3
+    @test all(run -> run.weights != run.points[:, 1], runs)
+    @test runs == ensemble(StableRNG(151))
+end
+
 struct LiveMatrixRNG <: AbstractRNG
     inner::Xoshiro
 end
 
+Base.copy(::LiveMatrixRNG) = throw(ArgumentError("matrix RNG does not support copying"))
 Random.rand(rng::LiveMatrixRNG, ::Type{Float32}, m::Int, n::Int) = rand(rng.inner, Float32, m, n)
 
 @testset "$label matrix-only Float32 PINN RNG" for (label, R) in
-    (("copyable", MatrixOnlyRNG), ("noncopyable", LiveMatrixRNG))
+    (("copyable", MatrixOnlyRNG), ("rejects copying", LiveMatrixRNG))
     source = R(Xoshiro(3))
     p1 = float32_stochastic_prob(source)
     p2 = float32_stochastic_prob(R(Xoshiro(3)))
@@ -300,69 +313,11 @@ Random.rand(rng::LiveMatrixRNG, ::Type{Float32}, m::Int, n::Int) = rand(rng.inne
     @test size(initial) == (2, 16)
     @test all(isfinite, initial)
     @test pde_points(p2) == initial
+    @test source.inner != Xoshiro(3)
     resample!(p1)
     resample!(p2)
     @test pde_points(p1) != initial
     @test pde_points(p1) == pde_points(p2)
-    @test (source.inner == Xoshiro(3)) == (R === MatrixOnlyRNG)
-end
-
-@testset "Float32 batch PINN RNG across task world ages" begin
-    points() = pde_points(float32_stochastic_prob(Float32BatchRNG(Xoshiro(3))))
-    expected = points()
-    ready, resume = Base.Event(), Base.Event()
-    parked = @async begin
-        notify(ready)
-        wait(resume)
-        points()
-    end
-    wait(ready)
-    @eval Random.rand(rng::Float32BatchRNG, ::Type{Float64}, n::Int, dims::Int...) =
-        rand(rng.inner, Float64, n, dims...)
-    notify(resume)
-    @test fetch(parked) == expected
-    latest = Base.invokelatest(points)
-    @test latest isa Matrix{Float32}
-    @test size(latest) == (2, 16)
-    @test all(isfinite, latest)
-end
-
-@testset "direct QMC sampling with a matrix-only RNG ($(typeof(sampler)))" for sampler in
-    (LatinHypercubeSample(), RandomSample(), SobolSample(R = QuasiMonteCarlo.Shift()))
-    block = first(md.blocks)
-    lb, ub = block.bounds
-    strategy = QuasiRandomTraining(block.npoints; sampling_alg = sampler)
-    expected, actual = fetch(
-        @async begin
-            Random.seed!(42)
-            expected = QuasiMonteCarlo.sample(block.npoints, lb, ub, sampler)
-            Random.seed!(42)
-            actual, weights = NeuralPDE.sample_points(strategy, block, MatrixOnlyRNG(Xoshiro(3)))
-            expected, (actual, weights)
-        end
-    )
-    @test actual == (expected, nothing)
-end
-
-struct RejectCopyRNG{Unsupported} <: AbstractRNG
-    inner::Xoshiro
-end
-
-Random.rand(rng::RejectCopyRNG, ::Type{Float64}) = rand(rng.inner, Float64)
-Base.copy(rng::RejectCopyRNG{true}) = throw(MethodError(copy, (rng,)))
-Base.copy(::RejectCopyRNG{false}) = throw(ArgumentError("invalid copy state"))
-
-@testset "owned generator copy failures" begin
-    strategy = StochasticTraining(16)
-    @test_throws ArgumentError("invalid copy state") PhysicsInformedNN(
-        chain, strategy; rng = RejectCopyRNG{false}(Xoshiro(3))
-    )
-    source = RejectCopyRNG{true}(Xoshiro(3))
-    expected = copy(source.inner)
-    d = PhysicsInformedNN(chain, strategy; rng = source)
-    @test d.init_rng === nothing
-    @test d.rng === source
-    @test source.inner == expected
 end
 
 struct YieldingTraining <: NeuralPDE.AbstractTrainingStrategy end

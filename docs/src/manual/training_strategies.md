@@ -34,9 +34,9 @@ methods and thus `QuasiRandomTraining` should be preferred in most cases. `Weigh
 
 `StochasticTraining` and `QuasiRandomTraining` (with `resampling = true`) redraw their
 collocation points when [`resample!`](@ref) is called from a `solve` callback.
-Stochastic training uses the sampling generator owned by [`PhysicsInformedNN`](@ref).
-Pass `rng = Xoshiro(seed)` to [`resample!`](@ref) for a reproducible draw independent
-of that stream.
+Stochastic training defaults to the sampling generator of [`PhysicsInformedNN`](@ref).
+For a reproducible stochastic draw independent of that stream, pass
+`rng = Xoshiro(seed)` to [`resample!`](@ref).
 
 Quasi-Newton optimizers (`BFGS`/`LBFGS`) build up an approximation of the curvature of
 the loss (the Hessian or its inverse) across iterations. Resampling the collocation

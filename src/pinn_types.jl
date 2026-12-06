@@ -268,11 +268,10 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
   `NamedTuple` or a `ComponentArray` (one network), or a vector of those (one per
   network). Defaults to `Lux.initialparameters` with `rng`.
 * `rng`: the random number generator for network initialization and collocation.
-  Standard seeded generators supply distinct seeds for the owned streams, and
-  `RandomDevice` seeds two `Xoshiro` generators. A copyable custom generator supplies
-  separate copies for initialization and collocation. A custom generator without an
-  independent copy is used directly for both operations, so network initialization
-  also advances the generator used for sampling.
+  `TaskLocalRNG`, `Xoshiro`, and `MersenneTwister` supply distinct seeds for the
+  initialization and stochastic collocation streams. `RandomDevice` seeds two `Xoshiro`
+  generators. Other generators are used directly for network initialization and
+  stochastic collocation. Network initialization advances the supplied generator.
 * `derivative`: the [`AbstractDerivativeLowering`](@ref) used for `Differential`
   operators. Defaults to [`FiniteDifferenceDerivative`](@ref).
 * `param_estim`: when `true`, the parameters of the `PDESystem` are added to the
@@ -292,17 +291,15 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
 
 ## Reproducibility
 
-When `init_params` is not given, the initial network parameters are drawn from a copy
-of the frozen generator. The drawn parameters are therefore independent of
-how many times `symbolic_discretize` or `discretize` has been called before:
-`symbolic_discretize(pdesys, disc)` followed by `discretize(pdesys, disc)`
-produces the same initial parameters (`u0`) as `discretize(pdesys, disc)` alone.
+For the standard-library generators listed under `rng`, network initialization uses a
+fresh copy of the initialization stream for each call when `init_params` is omitted.
+With those generators, `symbolic_discretize(pdesys, disc)` followed by
+`discretize(pdesys, disc)` produces the same initial parameters (`u0`) and stochastic
+collocation points as `discretize(pdesys, disc)` alone from the same starting state.
 
-Pass a seeded `rng` (for example `Xoshiro(seed)`) to reproduce the initial parameters
-and stochastic collocation points. A `StableRNG(seed)` from
-StableRNGs.jl keeps the initialization and stochastic sampling streams stable across
-Julia versions. `Random.default_rng()` supplies fresh seeds to each discretization by
-default. Seeding that generator before construction reproduces those seeds.
+Pass `rng = Xoshiro(seed)` to reproduce the initial parameters and stochastic
+collocation points across discretizations. By default, `Random.default_rng()` supplies
+fresh seeds for each discretization. Seeding it before construction reproduces those seeds.
 
 ## Example
 
@@ -350,7 +347,7 @@ function PhysicsInformedNN(
     _check_integral_alg(integral_alg)
     chain = chain isa AbstractArray ? map(_to_lux, chain) : _to_lux(chain)
     init_rng = _owned_rng(rng)
-    sampling_rng = init_rng === nothing ? rng : something(_owned_rng(rng), rng)
+    sampling_rng = init_rng === nothing ? rng : _owned_rng(rng)
     return PhysicsInformedNN(
         chain, strategy, init_params, sampling_rng, init_rng, ReentrantLock(), derivative,
         param_estim, additional_loss, boundary_policy, integral_alg, eval_points
@@ -363,16 +360,7 @@ function _owned_rng(rng::Union{Random.TaskLocalRNG, Random.Xoshiro, Random.Merse
 end
 
 _owned_rng(rng::Random.RandomDevice) = Random.Xoshiro(_rng_seed(rng))
-
-function _owned_rng(rng::AbstractRNG)
-    owned = try
-        copy(rng)
-    catch err
-        err isa MethodError && err.f === copy && err.args === (rng,) || rethrow()
-        nothing
-    end
-    return owned isa AbstractRNG && owned !== rng ? owned : nothing
-end
+_owned_rng(::AbstractRNG) = nothing
 
 function _rng_seed(rng)
     high, low = ntuple(_ -> floor(UInt64, ldexp(rand(rng), 32)), 2)
