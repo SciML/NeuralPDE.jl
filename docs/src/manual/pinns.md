@@ -188,6 +188,24 @@ accuracy still need checking. A finite penalty can trade boundary error for a sm
 PDE residual when the trial space cannot represent the PDE solution. If both residuals
 can vanish simultaneously, the two policies can share a minimizer.
 
+## Composition derivatives
+
+`FiniteDifferenceDerivative()` translates literal arguments along their declared input
+slots when applying a derivative. To differentiate the mathematical composition with
+literal arguments held fixed, opt in with:
+
+```julia
+disc = PhysicsInformedNN(chain, GridTraining(0.1);
+    derivative = FiniteDifferenceDerivative(composition = true))
+```
+
+For example, if `u(a, b) = 3a + 5b`, then `Differential(x)(u(0, 2x))`
+is 10 in composition mode; the default is 13. The option applies to all literal
+arguments, including nested calls and boundary derivatives: `Differential(x)(u(0, y))`
+is zero in composition mode. Keep the default for existing models that rely on
+literal-slot boundary derivatives, or express those partial derivatives separately
+before opting in. Finite-difference truncation and rounding errors still apply.
+
 ## Spatial derivatives with Enzyme
 
 Select `derivative = EnzymeForwardDerivative()` when constructing
