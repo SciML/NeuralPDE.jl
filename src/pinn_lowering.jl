@@ -214,7 +214,6 @@ function _collect_pinned!(pinned, ex, declared)
             _isnumber(a) && haskey(pinned, unwrap(x)) &&
                 push!(pinned[unwrap(x)], Float64(_number(a)))
         end
-        return
     end
     for a in arguments(ex)
         _collect_pinned!(pinned, unwrap(a), declared)
