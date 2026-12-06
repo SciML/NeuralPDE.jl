@@ -313,7 +313,7 @@ function residual_block(eq, kind, index, s::CollocationSpace, derivative, disc)
         xsname = Symbol(:xs_, kind, index)
         only(@parameters $xsname[1:d, 1:npoints] [tunable = false])
     end
-    w = if d > 0 && uses_quadrature_weights(disc.strategy)
+    w = if d > 0 && _uses_quadrature_weights(disc.strategy, kind, ivpos)
         wname = Symbol(:w_, kind, index)
         only(@parameters $wname[1:1, 1:npoints] [tunable = false])
     else

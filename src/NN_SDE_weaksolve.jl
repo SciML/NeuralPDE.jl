@@ -45,8 +45,9 @@ Fokker-Planck equation over the spatial interval from `x_0` to `x_end`.
 - `σ_var_bc`: Width of the Gaussian approximation to the initial condition.
 - `λ_ic`, `λ_norm`: Initial-condition and normalization loss weights.
 - `distrib`: Initial probability distribution. For a scalar state, it is conditioned on
-  `[x_0, x_end]` and enforced at `t₀` on an open spatial grid whose resolution adapts to
-  the distribution's width.
+  `[x_0, x_end]` and enforced at `t₀` using open spatial cells. The grid uses spacing
+  of at most `dx` with bounded local refinement around the quantiles of narrow
+  components. Each squared residual is weighted by its cell's share of the interval.
 - `strategy`: Optional training strategy.
 - `autodiff`: Whether to use automatic differentiation for temporal derivatives.
 - `batch`: Whether to batch training points.
@@ -170,6 +171,13 @@ function _sdepinn_enclosed_mass(distrib, x_0, x_end)
     return Distributions.cdf(distrib, x_end) - lower_cdf
 end
 
+function _sdepinn_enclosed_mass(distrib::Distributions.AbstractMixtureModel, x_0, x_end)
+    return sum(
+        w * _sdepinn_enclosed_mass(c, x_0, x_end)
+            for (c, w) in zip(Distributions.components(distrib), Distributions.probs(distrib)) if w > 0
+    )
+end
+
 """
     _sdepinn_condition_initial_distribution(distrib, x_0, x_end)
 
@@ -197,14 +205,61 @@ function _sdepinn_condition_initial_distribution(distrib, x_0, x_end)
         )
     )
     isone(mass) && return distrib
-    return _sdepinn_truncate(distrib, x_0, x_end)
+    return _sdepinn_truncate(distrib, x_0, x_end, mass)
 end
 
-_sdepinn_truncate(distrib, x_0, x_end) = Distributions.truncated(distrib, x_0, x_end)
+struct _SDEConditionedDensity{D, T} <: Distributions.ContinuousUnivariateDistribution
+    prior::D
+    lo::T
+    hi::T
+    mass::T
+end
 
-# A conditioned mixture stays a mixture, so that the initial grid and the normalization
-# quadrature still see how narrow each component is.
-function _sdepinn_truncate(distrib::Distributions.AbstractMixtureModel, x_0, x_end)
+function _sdepinn_truncate(distrib, x_0, x_end, mass)
+    if !(distrib isa Distributions.ContinuousUnivariateDistribution)
+        return Distributions.truncated(distrib, x_0, x_end)
+    end
+    lo, hi, mass = promote(x_0, x_end, mass)
+    return _SDEConditionedDensity(distrib, lo, hi, mass)
+end
+
+Base.minimum(d::_SDEConditionedDensity) = max(d.lo, minimum(d.prior))
+Base.maximum(d::_SDEConditionedDensity) = min(d.hi, maximum(d.prior))
+
+function Distributions.pdf(d::_SDEConditionedDensity, x::Real)
+    return d.lo <= x <= d.hi ? Distributions.pdf(d.prior, x) / d.mass : zero(d.mass)
+end
+
+function Distributions.cdf(d::_SDEConditionedDensity, x::Real)
+    x <= d.lo && return zero(d.mass)
+    x >= d.hi && return one(d.mass)
+    return clamp(_sdepinn_enclosed_mass(d.prior, d.lo, x) / d.mass, 0, 1)
+end
+
+function Distributions.ccdf(d::_SDEConditionedDensity, x::Real)
+    x <= d.lo && return one(d.mass)
+    x >= d.hi && return zero(d.mass)
+    return clamp(_sdepinn_enclosed_mass(d.prior, x, d.hi) / d.mass, 0, 1)
+end
+
+function Distributions.quantile(d::_SDEConditionedDensity, p::Real)
+    iszero(p) && return minimum(d)
+    isone(p) && return maximum(d)
+    q = (1 - p) * Distributions.cdf(d.prior, d.lo) + p * Distributions.cdf(d.prior, d.hi)
+    x = if q > 0.5
+        s = (1 - p) * Distributions.ccdf(d.prior, d.lo) + p * Distributions.ccdf(d.prior, d.hi)
+        Distributions.cquantile(d.prior, s)
+    else
+        Distributions.quantile(d.prior, q)
+    end
+    return clamp(x, minimum(d), maximum(d))
+end
+
+Distributions.pdf(d::_SDEConditionedDensity, x::Num) = Distributions.pdf(d, unwrap(x))
+Distributions.cdf(d::_SDEConditionedDensity, x::Num) = Distributions.cdf(d, unwrap(x))
+Distributions.quantile(d::_SDEConditionedDensity, p::Num) = Distributions.quantile(d, unwrap(p))
+
+function _sdepinn_truncate(distrib::Distributions.AbstractMixtureModel, x_0, x_end, mass)
     components = Distributions.components(distrib)
     weights = Distributions.probs(distrib) .*
         _sdepinn_enclosed_mass.(components, x_0, x_end)
@@ -220,103 +275,116 @@ function _sdepinn_initial_distribution(prob, alg::SDEPINN)
     return _sdepinn_condition_initial_distribution(alg.distrib, alg.x_0, alg.x_end)
 end
 
-"""
-    _SDEGridTraining(dx, initial_dx)
-
-Grid training for `SDEPINN`: PDE and endpoint-flux blocks use `dx`, while the scalar
-initial-density block uses an open midpoint grid no coarser than `initial_dx`.
-"""
-struct _SDEGridTraining{D, S} <: AbstractTrainingStrategy
-    dx::D
-    initial_dx::S
+struct _SDEGridTraining{G, W} <: AbstractTrainingStrategy
+    grid::G
+    initial_windows::W
 end
 
 _sdepinn_initial_block(kind, ivpos) =
     kind == :bc && length(ivpos) == 1 && only(ivpos) == 1
 
-function _sdepinn_open_axis(lb, ub, base_dx, initial_dx, ::Type{T}) where {T}
-    base_dx = T(base_dx)
-    initial_dx = min(base_dx, T(initial_dx))
-    width = ub - lb
-    base_count = length(collect(T, lb:base_dx:ub))
-    npoints = max(ceil(Int, width / initial_dx), base_count)
-    step = T(width / npoints)
-    return T[lb + (j - one(T) / 2) * step for j in 1:npoints]
-end
+_uses_quadrature_weights(::_SDEGridTraining, kind, ivpos) = _sdepinn_initial_block(kind, ivpos)
 
-function grid_axes(strategy::_SDEGridTraining, kind, ivpos, bounds, pinned)
-    if _sdepinn_initial_block(kind, ivpos)
-        lb, ub = bounds
-        T = eltype(lb)
-        return map(eachindex(ivpos)) do i
-            base_dx = strategy.dx isa Number ? strategy.dx : strategy.dx[ivpos[i]]
-            _sdepinn_open_axis(lb[i], ub[i], base_dx, strategy.initial_dx, T)
-        end
+function _sdepinn_initial_panels(strategy::_SDEGridTraining, (lb, ub))
+    lo, hi = only(lb), only(ub)
+    T = typeof(lo)
+    base_dx = T(first(strategy.grid.dx))
+    windows = NTuple{3, T}[]
+    knots = T[lo, hi]
+    for (a, b, dx) in strategy.initial_windows
+        left, right = clamp(T(a), lo, hi), clamp(T(b), lo, hi)
+        left < right || continue
+        push!(windows, (left, right, max(T(dx), (right - left) / 128)))
+        push!(knots, left, right)
     end
-    return grid_axes(GridTraining(strategy.dx), kind, ivpos, bounds, pinned)
+    sort!(unique!(knots))
+    return map(1:(length(knots) - 1)) do i
+        left, right = knots[i], knots[i + 1]
+        dx = base_dx
+        for (a, b, step) in windows
+            if a <= left && right <= b
+                dx = min(dx, step)
+            end
+        end
+        npoints = max(ceil(Int, (right - left) / dx), length(left:base_dx:right))
+        (left, right, npoints)
+    end
 end
 
 function collocation_count(strategy::_SDEGridTraining, kind, ivpos, bounds, pinned)
-    isempty(ivpos) && return 1
-    return prod(length, grid_axes(strategy, kind, ivpos, bounds, pinned))
+    if _sdepinn_initial_block(kind, ivpos)
+        return sum(last, _sdepinn_initial_panels(strategy, bounds))
+    end
+    return collocation_count(strategy.grid, kind, ivpos, bounds, pinned)
 end
 
 function sample_points(strategy::_SDEGridTraining, block::ResidualBlock, rng)
-    axes_ = grid_axes(strategy, block.kind, block.ivpos, block.bounds, block.pinned)
-    return _product_matrix(axes_), nothing
-end
-
-function _sdepinn_iqr_scale(distrib)
-    quartiles = try
-        (Distributions.quantile(distrib, 0.25), Distributions.quantile(distrib, 0.75))
-    catch err
-        err isa InterruptException && rethrow()
-        return nothing
+    if !_sdepinn_initial_block(block.kind, block.ivpos)
+        return sample_points(strategy.grid, block, rng)
     end
-    all(isfinite, quartiles) || return nothing
-    iqr = quartiles[2] - quartiles[1]
-    iqr > zero(iqr) || return nothing
-    gaussian_iqr = 2 * Distributions.quantile(Distributions.Normal(), 0.75)
-    return iqr / gaussian_iqr
+    lb, ub = block.bounds
+    T = eltype(lb)
+    width = only(ub) - only(lb)
+    X = Matrix{T}(undef, 1, block.npoints)
+    W = similar(X)
+    offset = 0
+    for (left, right, npoints) in _sdepinn_initial_panels(strategy, block.bounds)
+        step = (right - left) / npoints
+        for i in 1:npoints
+            X[1, offset + i] = left + (i - T(0.5)) * step
+            W[1, offset + i] = step / width
+        end
+        offset += npoints
+    end
+    return X, W
 end
 
-function _sdepinn_distribution_scale(distrib)
-    scales = filter(!isnothing, Any[_sdepinn_iqr_scale(distrib)])
-    if distrib isa Distributions.AbstractMixtureModel
-        for (component, weight) in zip(Distributions.components(distrib), Distributions.probs(distrib))
-            weight > 0 || continue
-            scale = _sdepinn_iqr_scale(component)
-            scale === nothing || push!(scales, scale)
+_sdepinn_components(distrib) = (distrib,)
+function _sdepinn_components(distrib::Distributions.AbstractMixtureModel)
+    return (c for (c, w) in zip(Distributions.components(distrib), Distributions.probs(distrib)) if w > 0)
+end
+
+_sdepinn_quantile(distrib, p) = Distributions.quantile(distrib, p)
+
+function _sdepinn_quantile(distrib::Distributions.AbstractMixtureModel, p)
+    lo, hi = extrema(c -> _sdepinn_quantile(c, p), _sdepinn_components(distrib))
+    lo < hi || return lo
+    # The component quantiles bracket the mixture quantile up to rounding in the CDF.
+    Distributions.cdf(distrib, lo) >= p && return lo
+    while true
+        x = lo / 2 + hi / 2
+        lo < x < hi || return hi
+        if Distributions.cdf(distrib, x) < p
+            lo = x
+        else
+            hi = x
         end
     end
-    isempty(scales) && return nothing
-    return minimum(scales)
+    return
 end
 
-"""
-    _sdepinn_initial_dx(distrib, dx)
-
-Use the caller's grid spacing unless the distribution's narrowest Gaussian-equivalent
-interquartile scale is too narrow for it, in which case use one quarter of that scale.
-"""
-function _sdepinn_initial_dx(distrib, dx)
-    scale = _sdepinn_distribution_scale(distrib)
-    scale === nothing && return float(dx)
-    initial_dx = scale / 4
-    isfinite(initial_dx) && initial_dx > zero(initial_dx) || return float(dx)
-    return min(float(dx), initial_dx)
-end
-
-function _sdepinn_training_strategy(prob, alg::SDEPINN)
-    initial_distrib = _sdepinn_initial_distribution(prob, alg)
-    initial_dx = if prob.u0 isa Number
-        _sdepinn_initial_dx(initial_distrib, alg.dx)
-    else
-        alg.dx
+function _sdepinn_training_strategy(prob, alg::SDEPINN, initial_distrib = _sdepinn_initial_distribution(prob, alg))
+    windows = NTuple{3, Float64}[]
+    if prob.u0 isa Number
+        gaussian_iqr = 2 * Distributions.quantile(Distributions.Normal(), 0.75)
+        for component in _sdepinn_components(initial_distrib)
+            knots = try
+                map(p -> _sdepinn_quantile(component, p), (1.0e-10, 0.25, 0.75, 1 - 1.0e-10))
+            catch err
+                err isa InterruptException && rethrow()
+                continue
+            end
+            lo, q1, q3, hi = knots
+            iqr = q3 - q1
+            step = iqr / (4 * gaussian_iqr)
+            if 0 < step < alg.dx
+                push!(windows, (max(lo, q1 - 16 * iqr), min(hi, q3 + 16 * iqr), step))
+            end
+        end
     end
     t₀, t₁ = prob.tspan
     dt = (t₁ - t₀) / alg.Nt
-    return _SDEGridTraining([alg.dx, dt], initial_dx)
+    return _SDEGridTraining(GridTraining([alg.dx, dt]), windows)
 end
 
 struct _NormLossAlg{A, T}
@@ -346,7 +414,7 @@ function resolve_norm_loss_alg(norm_loss_alg, x_0, x_end, distrib)
     )
     function quantiles_for(d)
         qs = try
-            map(p -> Distributions.quantile(d, p), probabilities)
+            map(p -> _sdepinn_quantile(d, p), probabilities)
         catch err
             err isa InterruptException && rethrow()
             throw(invalid_rule("could not compute quantiles of $(repr(d)) ($(sprint(showerror, err)))"))
@@ -384,12 +452,7 @@ function resolve_norm_loss_alg(norm_loss_alg, x_0, x_end, distrib)
     sorted_breakpoints = sort!(collect(breakpoints))
 
     expected_mass = try
-        lower_cdf = Distributions.cdf(distrib, x_0)
-        if lower_cdf > 0.5
-            Distributions.ccdf(distrib, x_0) - Distributions.ccdf(distrib, x_end)
-        else
-            Distributions.cdf(distrib, x_end) - lower_cdf
-        end
+        _sdepinn_enclosed_mass(distrib, x_0, x_end)
     catch err
         err isa InterruptException && rethrow()
         throw(invalid_rule("could not compute enclosed CDF probability ($(sprint(showerror, err)))"))
@@ -440,7 +503,7 @@ end
 Build the Fokker-Planck `PDESystem` that `SDEPINN` trains on: the PDE in `(X, T)`, the
 initial density at `t₀` and zero-flux boundary conditions at `x_0` and `x_end`.
 """
-function _sdepinn_pdesystem(prob, alg::SDEPINN)
+function _sdepinn_pdesystem(prob, alg::SDEPINN, initial_distrib = _sdepinn_initial_distribution(prob, alg))
     (; u0, tspan, f, g, p) = prob
     P = eltype(u0)
     t₀, t₁ = tspan
@@ -449,7 +512,6 @@ function _sdepinn_pdesystem(prob, alg::SDEPINN)
     reflective_bc = true
 
     (; x_0, x_end, distrib) = alg
-    initial_distrib = _sdepinn_initial_distribution(prob, alg)
 
     # Define FP PDE
     @parameters X, T
@@ -548,7 +610,7 @@ function SciMLBase.__solve(
     dt = (t₁ - t₀) / Nt
     ts = collect(t₀:dt:t₁)
 
-    pdesys = _sdepinn_pdesystem(prob, alg)
+    pdesys = _sdepinn_pdesystem(prob, alg, initial_distrib)
 
     # Additional losses
     # TODO Handle normloss and ICloss for vector NN outputs !! -> will need to adjst x0, x_end, u0 handling for this
@@ -573,7 +635,7 @@ function SciMLBase.__solve(
     # Discretization - GridTraining only
     discretization = PhysicsInformedNN(
         chain,
-        _sdepinn_training_strategy(prob, alg);
+        _sdepinn_training_strategy(prob, alg, initial_distrib);
         init_params = initial_parameters,
         rng = rng,
         additional_loss = combined_additional
