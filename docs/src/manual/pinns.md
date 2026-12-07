@@ -47,6 +47,64 @@ as the other SciML discretizers (for example MethodOfLines.jl):
    networks: `sol[u(x, t)]` on the evaluation grid, `sol(x, t; dv = u(x, t))` at arbitrary
    points, and `sol.original_sol` for the underlying `OptimizationSolution`.
 
+## Periodic inputs and stateful layers
+
+`PhysicsInformedNN` evaluates networks without layer state: every layer receives an
+empty state. Layers that keep data in their state are therefore not supported. This
+includes `Boltz.Layers.PeriodicEmbedding`, which stores its indices and periods there;
+with it, `solve` fails with ``type NamedTuple has no field `idxs` ``.
+
+For periodic inputs, compute the embedding with a stateless `Lux.WrappedFunction` ahead
+of the `Dense` layers. The function receives a matrix with one column per point and one
+row per argument of the dependent variable, in order (for `u(t, x)`, row 1 is `t` and
+row 2 is `x`). Replace each row that has period `L` by `sinpi.(2 .* row ./ L)` and
+`cospi.(2 .* row ./ L)`, pass the other rows through, and size the first `Dense` layer
+to the number of rows returned.
+
+The following solves the heat equation ``∂_t u = ∂_x^2 u`` with ``u(0, x) = \sin x``,
+where `u` is ``2π``-periodic in `x` and not periodic in `t`. The exact solution is
+``e^{-t} \sin x``.
+
+```@example periodic
+using NeuralPDE, Lux, OptimizationOptimJL, LineSearches, Random
+using DomainSets: Interval
+
+function periodic_x(X)
+    k = 2 / eltype(X)(2π) # 2 / period, in the element type of the input
+    t, x = X[1:1, :], X[2:2, :]
+    return vcat(t, sinpi.(k .* x), cospi.(k .* x))
+end
+
+@parameters t x
+@variables u(..)
+Dt = Differential(t)
+Dxx = Differential(x)^2
+@named heat = PDESystem([Dt(u(t, x)) ~ Dxx(u(t, x))], [u(0.0, x) ~ sin(x)],
+    [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 2π)], [t, x], [u(t, x)])
+
+chain = Chain(WrappedFunction(periodic_x),
+    Dense(3, 16, tanh), Dense(16, 16, tanh), Dense(16, 1))
+disc = PhysicsInformedNN(chain, QuasiRandomTraining(256; bcs_points = 64);
+    rng = Xoshiro(1))
+prob = discretize(heat, disc)
+sol = solve(prob, BFGS(linesearch = BackTracking()); maxiters = 1000)
+
+ts, xs = range(0.0, 1.0, 21), range(0.0, 2π, 51)
+max_error = maximum(abs(sol(a, b; dv = u(t, x)) - exp(-a) * sin(b)) for a in ts, b in xs)
+periodicity_gap = maximum(
+    abs(sol(a, 0.0; dv = u(t, x)) - sol(a, 2π; dv = u(t, x))) for a in ts)
+(; max_error, periodicity_gap)
+```
+
+The network is periodic in `x` by construction, so the problem needs no periodic
+boundary condition. Here `periodic_x` returns the same array as
+`PeriodicEmbedding([2], [2π])`. If the only argument is periodic, as in `u(x)`, the
+function is `vcat(sinpi.(k .* X), cospi.(k .* X))` followed by `Dense(2, ...)`.
+
+To train in `Float32`, pass `Float32` weights, for example
+`init_params = Lux.initialparameters(Xoshiro(1), chain)`. Computing `k` from
+`eltype(X)` keeps the embedding in the precision of its input.
+
 ## Exact boundary constraints
 
 By default, boundary residuals contribute mean squared penalty costs. Set
@@ -181,6 +239,26 @@ needs no domain of its own; the bounds may depend on the free independent variab
 variables are appended to the network input, so shifted arguments (`u(t - τ)`),
 inner derivatives (`Differential(τ)(u(τ))`) and nested `Integral` terms work as well.
 
+The same row-stacking applies outside integrals: dependent-variable calls with general
+scalar arguments (`u(t, x + 1)`, `u(2x)`, `u(t, 1 - x)`, including nested forms) lower
+through [`nn_vcat`](@ref NeuralPDE.nn_vcat) so each argument becomes a `1 × n` row of the
+network input, evaluated at the collocation points of the declared independent variables
+(`u(t, x + 1)` is evaluated at the shifted points, which may leave the declared interval
+of `x`). Such an argument needs no domain of its own: an infinite one is declared for the
+discretization only, the `PDESystem` you pass in is never modified, and a declared
+independent variable without a domain is still reported as missing.
+
+Derivatives of general calls follow the plain-call convention of the finite-difference
+backend: the shift of `Differential(x)` translates every argument that contains `x`
+(`Dx(u(2x))` shifts `2x`) and also a literal in the slot of `x`, as for the boundary
+derivative `Dx(u(1.0))`. Writing ``∂_k u`` for the derivative of `u(x, y)` with respect to
+its ``k``-th argument, `Dx(u(0.0, 2x))` is ``∂_1 u + 2 ∂_2 u`` at ``(0, 2x)``, the same value
+as when the domain of `2x` is declared explicitly, and `Dx(u(0.0, 2y))` is the boundary
+derivative ``∂_1 u`` at ``(0, 2y)``. It is not the derivative of the map `x ↦ u(0.0, 2x)`
+with the literal held fixed. Inside an `Integral` integrand the literals follow the same
+convention:
+`Integral(τ in Interval(0, 1))(Dx(u(0.0, 2τ)))` integrates ``∂u/∂x`` at ``x = 0``.
+
 The quadrature rule is fixed-node only so the lowered term is a static array
 expression (Reactant compatible); it defaults to `Integrals.GaussLegendre`, inherits
 `quadrature_alg` from `QuadratureTraining`, and can be set explicitly with the
@@ -277,6 +355,9 @@ a different network architecture is [`distill`](@ref), whose distillation recipe
 worked out in the [transfer-learning tutorial](../tutorials/transfer_learning.md).
 
 ## SDE Solvers
+
+For `NNSDE`, the `verbose` keyword of `solve` controls
+[training progress](@ref NeuralPDE.NeuralPDEVerbosity).
 
 ```@docs
 NeuralPDE.NNSDE
