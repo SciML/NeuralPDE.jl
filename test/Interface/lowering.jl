@@ -415,23 +415,33 @@ end
         @test length(get_domain(local_sys)) > length(saved)
     end
 
-    # A declared collocation axis without a domain is reported, not synthesized, and the
-    # failed call leaves the caller's domain vector alone.
-    domains = [x ∈ Interval(0.0, 1.0)]
-    saved = copy(domains)
-    @named missing_axis = PDESystem(
-        [Dx(u(x, y)) ~ 3.0], [u(0.0, y) ~ 0.0], domains, [x, y], [u(x, y)]
-    )
-    for _ in 1:2
-        err = try
-            discretize(missing_axis, disc)
-            nothing
-        catch e
-            e
+    # A declared collocation axis without a domain is reported, not synthesized, even
+    # when an integral binds the same symbol, and the failed call leaves the caller's
+    # domain vector alone.
+    Iy = Integral(y in DomainSets.ClosedInterval(0.0, 1.0))
+    for (label, eqs) in [
+            ("plain", [Dx(u(x, y)) ~ 3.0]),
+            ("integral binding missing axis", [Dx(u(x, y)) ~ 3.0, Iy(u(x, 2y)) ~ 0.0]),
+        ]
+        domains = [x ∈ Interval(0.0, 1.0)]
+        saved = copy(domains)
+        @named missing_axis = PDESystem(
+            eqs, [u(0.0, y) ~ 0.0], domains, [x, y], [u(x, y)]
+        )
+        for strat in (GridTraining(0.25), StochasticTraining(4))
+            sdisc = PhysicsInformedNN(chain, strat; init_params = init, rng = Xoshiro(11))
+            for _ in 1:2
+                err = try
+                    discretize(missing_axis, sdisc)
+                    nothing
+                catch e
+                    e
+                end
+                @test err isa ErrorException
+                @test occursin("Could not find domain for variable y", sprint(showerror, err))
+                @test isequal(domains, saved)
+                @test isequal(get_domain(missing_axis), saved)
+            end
         end
-        @test err isa ErrorException
-        @test occursin("Could not find domain for variable y", sprint(showerror, err))
-        @test isequal(domains, saved)
-        @test isequal(get_domain(missing_axis), saved)
     end
 end
