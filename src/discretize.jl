@@ -27,6 +27,23 @@ along that packed slot. The declared grouping is stored on the [`TrialNetwork`](
 """
 SciMLBase.symbolic_discretize(::PDESystem, ::PhysicsInformedNN)
 
+# PDEBase's `VariableMap` takes every non-numeric argument of a dependent-variable call as
+# an independent variable. For a PINN those arguments are evaluation points: `u(1 - t)` is
+# the network of `u(t)` evaluated at `1 - t`. The map is therefore built from a system
+# holding only the declared calls; residuals are lowered from the original equations.
+function PDEBase.VariableMap(
+        pdesys::PDESystem, disc::PhysicsInformedNN; replaced_vars = Dict()
+    )
+    dvs = get_dvs(pdesys)
+    declared_calls = _rebuild_pdesys(
+        pdesys, [wrap(unwrap(dv)) ~ 0 for dv in dvs], Equation[], get_domain(pdesys),
+        get_ivs(pdesys), dvs, nothing
+    )
+    return invoke(
+        PDEBase.VariableMap, Tuple{Any, Any}, declared_calls, disc; replaced_vars
+    )
+end
+
 """
     CollocationSpace
 
@@ -203,8 +220,7 @@ representing the `i`-th dependent variable.
 function build_networks(disc::PhysicsInformedNN, v, pdesys, T)
     dvs = v.depvar_ops
     ndv = length(dvs)
-    # `v.args` takes the arguments of the last seen call, which for `Integral`
-    # integrands may be the integrating variable; the declared signature is canonical.
+    # The declared signature of a dependent variable gives its network input slots.
     declared = Dict(
         unwrap(operation(dv)) => Any[unwrap(a) for a in arguments(dv)]
             for dv in get_dvs(pdesys)

@@ -4,18 +4,14 @@
 # non-tunable parameter, so the symbolic term is a single static call over the batch
 # of collocation points.
 
-# PDEBase derives the independent variables of a system from the arguments of
-# dependent-variable calls, so an integrating variable like `τ` in
-# `Integral(τ in [0, t])(x(τ))`, or a general argument like `2x` in `u(2x)`,
-# would demand a domain. `_declare_missing_domains` returns a discretization-local copy
-# of the system with an infinite domain for every such missing entry; these are never
-# sampled as free collocation coordinates (`s.ivs` comes from the declared independent
-# variables). The caller's `PDESystem` is never modified.
+# PDEBase's generic `VariableMap` treats every nonliteral dependent-variable
+# argument as an independent variable. NeuralPDE specializes that constructor for
+# `PhysicsInformedNN` in `discretize.jl`, so composed evaluation arguments and bound
+# integrating variables do not need placeholder domains here.
 function SciMLBase.symbolic_discretize(
         pdesys::PDESystem, disc::PhysicsInformedNN; checks = true
     )
     expanded, packing = expand_array_arguments(pdesys)
-    expanded = _declare_missing_domains(expanded)
     _check_grid_spacing(disc, packing)
     return task_local_storage(_PACKING_TLS, packing) do
         invoke(
@@ -24,72 +20,6 @@ function SciMLBase.symbolic_discretize(
             expanded, disc; checks
         )
     end
-end
-
-# Collect the symbols that need a domain entry for `PDEBase.VariableMap`: the
-# integrating variables of every `Integral`, plus the auxiliary arguments of
-# dependent-variable calls (a call like `u(2x)` or `x(t - τ)` registers the argument
-# expression as an independent variable otherwise). The declared independent variables
-# `ivs` are collocation axes, not auxiliary entries: a missing domain for one is
-# reported by PDEBase rather than papered over here.
-function _collect_missing_domains!(found, ex, dvops, ivs)
-    ex = unwrap(ex)
-    iscall(ex) || return found
-    op = operation(ex)
-    if op isa Symbolics.Integral
-        for v in _integral_variables(op.domain)
-            any(x -> isequal(x, v), found) || push!(found, v)
-        end
-        lbs, ubs = _integral_bounds(op.domain.domain)
-        for b in vcat(lbs, ubs)
-            _collect_missing_domains!(found, b, dvops, ivs)
-        end
-    elseif any(d -> isequal(d, op), dvops)
-        for a in arguments(ex)
-            a = unwrap(a)
-            SymbolicUtils.unwrap_const(a) isa Number && continue
-            any(x -> isequal(x, a), ivs) && continue
-            any(x -> isequal(x, a), found) || push!(found, a)
-        end
-    end
-    for a in arguments(ex)
-        _collect_missing_domains!(found, a, dvops, ivs)
-    end
-    return found
-end
-
-# Return `pdesys` itself when every entry has a domain; otherwise a rebuilt system (the
-# reconstruction `expand_array_arguments` uses) whose domains are a new vector, or a new
-# tuple when the caller declared a tuple, extended with the missing entries.
-function _declare_missing_domains(pdesys)
-    dom = get_domain(pdesys)
-    dom isa Union{AbstractVector, Tuple} || return pdesys
-    have = Any[]
-    for d in dom
-        vars = unwrap(d.variables)
-        if iscall(vars) && operation(vars) === tuple
-            append!(have, unwrap.(arguments(vars)))
-        else
-            push!(have, vars)
-        end
-    end
-    dvops = Any[operation(unwrap(dv)) for dv in get_dvs(pdesys)]
-    ivs = Any[unwrap(x) for x in get_ivs(pdesys)]
-    declared = Any[]
-    for eqs in (get_eqs(pdesys), get_bcs(pdesys)), eq in eqs,
-            side in (eq isa Equation ? (eq.lhs, eq.rhs) : (eq,))
-        for v in _collect_missing_domains!(Any[], unwrap(side), dvops, ivs)
-            any(x -> isequal(x, v), have) && continue
-            push!(declared, wrap(v) ∈ DomainSets.Interval(-Inf, Inf))
-            push!(have, v)
-        end
-    end
-    isempty(declared) && return pdesys
-    extended = dom isa Tuple ? (dom..., declared...) : vcat(dom, declared)
-    return _rebuild_pdesys(
-        pdesys, get_eqs(pdesys), get_bcs(pdesys), extended, get_ivs(pdesys),
-        get_dvs(pdesys), getfield(pdesys, :analytic)
-    )
 end
 
 """
