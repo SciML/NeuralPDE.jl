@@ -23,10 +23,12 @@ struct AdaptiveActivation{F, T <: AbstractFloat} <: AbstractLuxLayer
             n::Real, a::Real, activation::F = identity; T::Type{<:AbstractFloat} = Float32
         ) where {F}
         isfinite(n) && n > 0 || throw(ArgumentError("activation scale must be finite and positive"))
-        multiplier = if isfinite(a) && !iszero(a) && a == inv(n)
-            one(T)
-        elseif n isa Union{Integer, Rational} && a isa Union{Integer, Rational}
+        # The exact product goes first: `inv(n)` rounds to Float64, so an exact
+        # operand pair can compare equal to it without multiplying to one.
+        multiplier = if n isa Union{Integer, Rational} && a isa Union{Integer, Rational}
             T(big(n) * big(a))
+        elseif isfinite(a) && !iszero(a) && a == inv(n)
+            one(T)
         else
             working_type = promote_type(float(typeof(n)), float(typeof(a)), T)
             T(working_type(n) * working_type(a))

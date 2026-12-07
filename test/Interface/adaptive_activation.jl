@@ -41,6 +41,14 @@ using Zygote: Zygote
     rational_product = AdaptiveActivation(large_scale, 3 // 2; T = Float64)
     @test first(Lux.setup(Xoshiro(1), rational_product)).multiplier ==
         [Float64((big(large_scale) * 3) // 2)]
+    # Float64(2^53 + 1) rounds to 2^53, so 1 // 2^53 equals inv(2^53 + 1) in Float64.
+    # The exact product is 1 + 2^-53, which BigFloat represents.
+    reciprocal_scale = Int64(2)^53
+    near_reciprocal = AdaptiveActivation(
+        reciprocal_scale + 1, 1 // reciprocal_scale; T = BigFloat
+    )
+    @test first(Lux.setup(Xoshiro(1), near_reciprocal)).multiplier ==
+        [one(BigFloat) + BigFloat(2)^(-53)]
 
     adaptive = Chain(
         Dense(2 => 3), AdaptiveActivation(3, 1 / 3, abs2),
