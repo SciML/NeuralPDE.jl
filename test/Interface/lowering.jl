@@ -435,3 +435,31 @@ end
         @test isequal(get_domain(missing_axis), saved)
     end
 end
+
+@testset "dependent-variable-free boundary condition ($(nameof(typeof(strategy))))" for strategy in [
+        GridTraining(0.5),
+        StochasticTraining(16),
+        QuasiRandomTraining(16),
+        QuadratureTraining(; quadrature_alg = GaussLegendre(n = 16)),
+    ]
+    @parameters x
+    @variables u(..)
+    chain = Chain(Dense(1, 8, σ), Dense(8, 1))
+    function build(bcs)
+        # `QuasiRandomTraining` samples from the global RNG, not from `rng`.
+        Random.seed!(1)
+        @named sys = PDESystem(
+            u(x) ~ 2 + abs(x - 0.5), bcs, [x ∈ Interval(0.0, 2.0)], [x], [u(x)]
+        )
+        # `using OptimizationReactant` above makes `AutoReactant` the default backend,
+        # and Reactant has no XLA client on 32-bit.
+        disc = PhysicsInformedNN(chain, strategy; rng = Xoshiro(1))
+        return discretize(sys, disc; adtype = AutoEnzyme())
+    end
+    loss(prob) = prob.f(prob.u0, prob.p)
+
+    trivial = build([0 ~ 0])
+    @test loss(trivial) ≈ loss(build(Equation[]))
+    @test loss(build([0 ~ 1])) - loss(trivial) ≈ 1
+    @test isfinite(solve(trivial, Adam(0.01); maxiters = 2).original_sol.objective)
+end
