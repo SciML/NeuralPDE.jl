@@ -38,4 +38,26 @@ using Test: @test, @testset
 
     solution = solve(prob, Descent(0.01); maxiters = 1, save_best = false)
     @test solution.original_sol.u ≈ [2.98, 0.94] atol = 1.0e-7
+
+    # Control: the plain Dense chain u(x) = wx has objective (w - 2)^2. At m = 1 the
+    # adaptive chain must match its objective, weight gradient and weight update.
+    plain_chain = Chain(
+        Dense(1 => 1; use_bias = false, init_weight = (_, dims...) -> fill(3.0, dims))
+    )
+    plain_disc = PhysicsInformedNN(plain_chain, GridTraining(0.25); rng = Xoshiro(3))
+    plain_prob = discretize(system, plain_disc)
+    plain_objective(θ) = plain_prob.f(θ, plain_prob.p)
+    @test plain_prob.f.adtype isa AutoEnzyme
+    @test plain_prob.u0 == [3.0]
+    @test plain_objective(plain_prob.u0) ≈ objective(prob.u0)
+    plain_gradient = zero(plain_prob.u0)
+    Enzyme.autodiff(
+        Enzyme.Reverse, Enzyme.Const(plain_objective), Enzyme.Active,
+        Enzyme.Duplicated(copy(plain_prob.u0), plain_gradient)
+    )
+    @test plain_gradient[1] ≈ 2.0 atol = 1.0e-6
+    @test gradient[1] ≈ plain_gradient[1]
+    plain_solution = solve(plain_prob, Descent(0.01); maxiters = 1, save_best = false)
+    @test plain_solution.original_sol.u[1] ≈ 2.98 atol = 1.0e-7
+    @test solution.original_sol.u[1] ≈ plain_solution.original_sol.u[1]
 end
