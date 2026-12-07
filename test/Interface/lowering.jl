@@ -2,6 +2,7 @@ include(joinpath(@__DIR__, "..", "helpers", "pinn_setup.jl"))
 using ModelingToolkitBase: get_domain, get_ps, getdefault
 using SymbolicIndexingInterface: getu, getp
 using Zygote, ForwardDiff, Enzyme, LinearAlgebra, Statistics, ADTypes, ComponentArrays
+using StableRNGs: StableRNG
 
 @parameters x y
 @variables u(..)
@@ -180,6 +181,179 @@ end
     res = solve(prob, Adam(0.01); maxiters = 20)
     wprob = remake(prob; u0 = res.original_sol.u)
     @test wprob.u0 == res.original_sol.u
+end
+
+@testset "discretize is reproducible regardless of a preceding symbolic_discretize" begin
+    rdisc = PhysicsInformedNN(chain, StochasticTraining(50; bcs_points = 20); rng = Xoshiro(7))
+    prob_alone = discretize(pde_system, rdisc)
+
+    sdisc = PhysicsInformedNN(chain, StochasticTraining(50; bcs_points = 20); rng = Xoshiro(7))
+    symbolic_discretize(pde_system, sdisc)
+    prob_after = discretize(pde_system, sdisc)
+
+    @test prob_after.u0 == prob_alone.u0
+    amd = pinn_metadata(prob_alone)
+    bmd = pinn_metadata(prob_after)
+    for (a, b) in zip(amd.blocks, bmd.blocks)
+        @test getp(prob_after, b.xs)(prob_after) == getp(prob_alone, a.xs)(prob_alone)
+    end
+end
+
+@testset "seeded deterministic resample!" begin
+    sdisc = PhysicsInformedNN(chain, StochasticTraining(50; bcs_points = 20); rng = Xoshiro(2))
+    sprob = discretize(pde_system, sdisc)
+    smd = pinn_metadata(sprob)
+    X0 = copy(getp(sprob, smd.blocks[1].xs)(sprob))
+    saved_rng = copy(sdisc.rng)
+    p1 = copy(sprob.p)
+    p2 = copy(sprob.p)
+    resample!(p1, smd; rng = Xoshiro(42))
+    resample!(p2, smd; rng = Xoshiro(42))
+    @test getp(sprob, smd.blocks[1].xs)(p1) == getp(sprob, smd.blocks[1].xs)(p2)
+    @test getp(sprob, smd.blocks[1].xs)(p1) != X0
+    # an explicit `rng` leaves the discretization's own stream untouched
+    @test sdisc.rng == saved_rng
+    @test getp(sprob, smd.blocks[1].xs)(sprob) == X0
+end
+
+@testset "unseeded discretizations draw distinct weights and points" begin
+    d1 = PhysicsInformedNN(chain, StochasticTraining(50; bcs_points = 20))
+    d2 = PhysicsInformedNN(chain, StochasticTraining(50; bcs_points = 20))
+    p1 = discretize(pde_system, d1)
+    p2 = discretize(pde_system, d2)
+    @test p1.u0 != p2.u0
+    @test getp(p1, pinn_metadata(p1).blocks[1].xs)(p1) !=
+        getp(p2, pinn_metadata(p2).blocks[1].xs)(p2)
+    Random.seed!(11)
+    pa = discretize(pde_system, PhysicsInformedNN(chain, StochasticTraining(50; bcs_points = 20)))
+    Random.seed!(11)
+    pb = discretize(pde_system, PhysicsInformedNN(chain, StochasticTraining(50; bcs_points = 20)))
+    @test pa.u0 == pb.u0
+    @test getp(pa, pinn_metadata(pa).blocks[1].xs)(pa) ==
+        getp(pb, pinn_metadata(pb).blocks[1].xs)(pb)
+end
+
+@testset "RandomDevice seeds the owned streams once" begin
+    ddisc = PhysicsInformedNN(chain, GridTraining(0.1); rng = RandomDevice())
+    @test ddisc.rng !== ddisc.init_rng
+    @test discretize(pde_system, ddisc).u0 == discretize(pde_system, ddisc).u0
+    d2 = PhysicsInformedNN(chain, GridTraining(0.1); rng = RandomDevice())
+    @test discretize(pde_system, d2).u0 != discretize(pde_system, ddisc).u0
+end
+
+@testset "owned MersenneTwister streams preserve the RNG type" begin
+    newdisc() = PhysicsInformedNN(
+        chain, StochasticTraining(50; bcs_points = 20); rng = MersenneTwister(3)
+    )
+    d = newdisc()
+    @test d.rng isa MersenneTwister
+    @test d.init_rng isa MersenneTwister
+    @test d.rng !== d.init_rng
+    p1 = discretize(pde_system, d)
+    p2 = discretize(pde_system, newdisc())
+    @test p1.u0 == p2.u0
+    @test getp(p1, pinn_metadata(p1).blocks[1].xs)(p1) ==
+        getp(p2, pinn_metadata(p2).blocks[1].xs)(p2)
+end
+
+struct MatrixOnlyRNG <: AbstractRNG
+    inner::Xoshiro
+end
+
+Base.copy(rng::MatrixOnlyRNG) = MatrixOnlyRNG(copy(rng.inner))
+Random.rand(rng::MatrixOnlyRNG, ::Type{Float32}, m::Int, n::Int) = rand(rng.inner, Float32, m, n)
+
+function float32_stochastic_prob(rng)
+    layer = Dense(2, 1; use_bias = false, init_weight = (rng, m, n) -> rand(rng, Float32, m, n))
+    disc = PhysicsInformedNN(
+        layer, StochasticTraining(16); rng, init_params = Float32[0.5, 0.25]
+    )
+    return discretize(pde_system, disc)
+end
+
+function pde_points(prob)
+    block = first(pinn_metadata(prob).blocks)
+    return getp(prob, block.xs)(prob)
+end
+
+@testset "shared StableRNG advances across PINN constructions" begin
+    layer = Dense(2, 1; use_bias = false, init_weight = (rng, m, n) -> rand(rng, Float64, m, n))
+    function ensemble(rng)
+        return map(1:3) do _
+            disc = PhysicsInformedNN(layer, StochasticTraining(16); rng)
+            prob = discretize(pde_system, disc)
+            return (weights = prob.u0, points = pde_points(prob))
+        end
+    end
+
+    source = StableRNG(151)
+    runs = ensemble(source)
+    @test source != StableRNG(151)
+    @test length(unique(run.weights for run in runs)) == 3
+    @test length(unique(run.points for run in runs)) == 3
+    @test all(run -> run.weights != run.points[:, 1], runs)
+    @test runs == ensemble(StableRNG(151))
+end
+
+struct LiveMatrixRNG <: AbstractRNG
+    inner::Xoshiro
+end
+
+Base.copy(::LiveMatrixRNG) = throw(ArgumentError("matrix RNG does not support copying"))
+Random.rand(rng::LiveMatrixRNG, ::Type{Float32}, m::Int, n::Int) = rand(rng.inner, Float32, m, n)
+
+@testset "$label matrix-only Float32 PINN RNG" for (label, R) in
+    (("copyable", MatrixOnlyRNG), ("rejects copying", LiveMatrixRNG))
+    source = R(Xoshiro(3))
+    p1 = float32_stochastic_prob(source)
+    p2 = float32_stochastic_prob(R(Xoshiro(3)))
+    @test p1.u0 == p2.u0 == Float32[0.5, 0.25]
+    initial = copy(pde_points(p1))
+    @test initial isa Matrix{Float32}
+    @test size(initial) == (2, 16)
+    @test all(isfinite, initial)
+    @test pde_points(p2) == initial
+    @test source.inner != Xoshiro(3)
+    resample!(p1)
+    resample!(p2)
+    @test pde_points(p1) != initial
+    @test pde_points(p1) == pde_points(p2)
+end
+
+struct YieldingTraining <: NeuralPDE.AbstractTrainingStrategy end
+
+NeuralPDE.collocation_count(::YieldingTraining, kind, ivpos, bounds, pinned) = 8
+NeuralPDE.resamples(::YieldingTraining) = true
+
+function NeuralPDE.sample_points(::YieldingTraining, block::NeuralPDE.ResidualBlock, rng)
+    X = zeros(length(block.bounds[1]), block.npoints)
+    for j in axes(X, 2)
+        X[:, j] .= rand(rng, size(X, 1))
+        yield()
+    end
+    return X, nothing
+end
+
+@testset "concurrent default sampling matches serial sampling" begin
+    serial(f, probs) = map(f, probs)
+    concurrent(f, probs) = fetch.([Threads.@spawn f(prob) for prob in probs])
+    function resampled(prob)
+        resample!(prob)
+        return [copy(getp(prob, b.xs)(prob)) for b in pinn_metadata(prob).blocks]
+    end
+    function initial(prob)
+        pmd = pinn_metadata(prob)
+        op = NeuralPDE.operating_point(pmd, pmd.disc.rng)
+        return [op[b.xs] for b in pmd.blocks]
+    end
+    function batches(draw, run)
+        cdisc = PhysicsInformedNN(chain, YieldingTraining(); rng = Xoshiro(2))
+        probs = [discretize(pde_system, cdisc) for _ in 1:4]
+        return sort(run(draw, probs); by = x -> first(first(x))), cdisc.rng
+    end
+    for draw in (resampled, initial)
+        @test batches(draw, concurrent) == batches(draw, serial)
+    end
 end
 
 @testset "cost weights and quadrature weights" begin

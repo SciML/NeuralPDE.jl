@@ -267,7 +267,11 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
 * `init_params`: initial network parameters as a flat vector, a Lux parameter
   `NamedTuple` or a `ComponentArray` (one network), or a vector of those (one per
   network). Defaults to `Lux.initialparameters` with `rng`.
-* `rng`: the random number generator used for parameter initialization and sampling.
+* `rng`: the random number generator for network initialization and collocation.
+  `TaskLocalRNG`, `Xoshiro`, and `MersenneTwister` supply distinct seeds for the
+  initialization and stochastic collocation streams. `RandomDevice` seeds two `Xoshiro`
+  generators. Other generators are used directly for network initialization and
+  stochastic collocation. Network initialization advances the supplied generator.
 * `derivative`: the [`AbstractDerivativeLowering`](@ref) used for `Differential`
   operators. Defaults to [`FiniteDifferenceDerivative`](@ref).
 * `param_estim`: when `true`, the parameters of the `PDESystem` are added to the
@@ -284,6 +288,18 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
   `quadrature_alg` of `strategy` when it is a [`QuadratureTraining`](@ref).
 * `eval_points`: number of points per independent variable in the evaluation grid used by
   the solution interface (`sol[u(x, t)]`).
+
+## Reproducibility
+
+For the standard-library generators listed under `rng`, network initialization uses a
+fresh copy of the initialization stream for each call when `init_params` is omitted.
+With those generators, `symbolic_discretize(pdesys, disc)` followed by
+`discretize(pdesys, disc)` produces the same initial parameters (`u0`) and stochastic
+collocation points as `discretize(pdesys, disc)` alone from the same starting state.
+
+Pass `rng = Xoshiro(seed)` to reproduce the initial parameters and stochastic
+collocation points across discretizations. By default, `Random.default_rng()` supplies
+fresh seeds for each discretization. Seeding it before construction reproduces those seeds.
 
 ## Example
 
@@ -307,6 +323,8 @@ sol = solve(prob, Adam(0.01); maxiters = 1000)
     strategy <: AbstractTrainingStrategy
     init_params
     rng <: AbstractRNG
+    init_rng <: Union{AbstractRNG, Nothing}
+    rng_lock::ReentrantLock
     derivative <: AbstractDerivativeLowering
     param_estim::Bool
     additional_loss
@@ -328,10 +346,25 @@ function PhysicsInformedNN(
     )
     _check_integral_alg(integral_alg)
     chain = chain isa AbstractArray ? map(_to_lux, chain) : _to_lux(chain)
+    init_rng = _owned_rng(rng)
+    sampling_rng = init_rng === nothing ? rng : _owned_rng(rng)
     return PhysicsInformedNN(
-        chain, strategy, init_params, rng, derivative, param_estim, additional_loss,
-        boundary_policy, integral_alg, eval_points
+        chain, strategy, init_params, sampling_rng, init_rng, ReentrantLock(), derivative,
+        param_estim, additional_loss, boundary_policy, integral_alg, eval_points
     )
+end
+
+function _owned_rng(rng::Union{Random.TaskLocalRNG, Random.Xoshiro, Random.MersenneTwister})
+    seed = _rng_seed(rng)
+    return Random.seed!(copy(rng), seed)
+end
+
+_owned_rng(rng::Random.RandomDevice) = Random.Xoshiro(_rng_seed(rng))
+_owned_rng(::AbstractRNG) = nothing
+
+function _rng_seed(rng)
+    high, low = ntuple(_ -> floor(UInt64, ldexp(rand(rng), 32)), 2)
+    return (high << 32) | low
 end
 
 _check_integral_alg(::Nothing) = nothing
