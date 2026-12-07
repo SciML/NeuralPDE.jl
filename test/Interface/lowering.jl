@@ -455,6 +455,21 @@ end
     end
 end
 
+@testset "variable map construction generates no analytic code" begin
+    # No evaluator can be generated from an implicit relation, which has no call on its
+    # left-hand side; only the supplied `analytic_func` evaluates it.
+    @parameters t
+    @variables v(..)
+    @named implicit = PDESystem(
+        [Differential(t)(v(t)) ~ 2.0], [v(0.0) ~ 0.0], [t ∈ Interval(0.0, 1.0)], [t], [v(t)];
+        analytic = [0 ~ v(t) - 2t], analytic_func = [v(t) => (p, t) -> 2t]
+    )
+    disc = PhysicsInformedNN(Chain(Dense(1, 1)), GridTraining(0.25); rng = Xoshiro(15))
+    vmap = NeuralPDE.PDEBase.VariableMap(implicit, disc)
+    @test isequal(vmap.args[operation(Symbolics.unwrap(v(t)))], [Symbolics.unwrap(t)])
+    @test isequal(vmap.x̄, [Symbolics.unwrap(t)])
+end
+
 @testset "discretization leaves the caller's domains untouched" begin
     @parameters x y τ
     @variables u(..)

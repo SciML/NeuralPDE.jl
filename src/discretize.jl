@@ -37,7 +37,7 @@ function PDEBase.VariableMap(
     dvs = get_dvs(pdesys)
     declared_calls = _rebuild_pdesys(
         pdesys, [wrap(unwrap(dv)) ~ 0 for dv in dvs], Equation[], get_domain(pdesys),
-        get_ivs(pdesys), dvs, getfield(pdesys, :analytic)
+        get_ivs(pdesys), dvs, nothing
     )
     return invoke(
         PDEBase.VariableMap, Tuple{Any, Any}, declared_calls, disc; replaced_vars
