@@ -451,7 +451,10 @@ end
         @named sys = PDESystem(
             u(x) ~ 2 + abs(x - 0.5), bcs, [x ∈ Interval(0.0, 2.0)], [x], [u(x)]
         )
-        return discretize(sys, PhysicsInformedNN(chain, strategy; rng = Xoshiro(1)))
+        # `using OptimizationReactant` above makes `AutoReactant` the default backend,
+        # and Reactant has no XLA client on 32-bit.
+        disc = PhysicsInformedNN(chain, strategy; rng = Xoshiro(1))
+        return discretize(sys, disc; adtype = AutoEnzyme())
     end
     loss(prob) = prob.f(prob.u0, prob.p)
 
