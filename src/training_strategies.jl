@@ -337,6 +337,8 @@ Whether residual blocks of `strategy` carry a quadrature weight parameter.
 """
 uses_quadrature_weights(::AbstractTrainingStrategy) = false
 
+_uses_quadrature_weights(strategy, kind, ivpos) = uses_quadrature_weights(strategy)
+
 _pde_strategy_error(strategy) = throw(
     ArgumentError(
         "`$(typeof(strategy).name.name)` cannot be used with `PhysicsInformedNN`; use \
@@ -346,12 +348,16 @@ _pde_strategy_error(strategy) = throw(
 collocation_count(strategy::AbstractTrainingStrategy, args...) = _pde_strategy_error(strategy)
 sample_points(strategy::AbstractTrainingStrategy, args...) = _pde_strategy_error(strategy)
 
-function grid_axes(strategy::GridTraining, kind, ivpos, bounds, pinned)
+function _grid_range(strategy::GridTraining, ivpos, bounds, i)
     lb, ub = bounds
     T = eltype(lb)
+    dx = strategy.dx isa Number ? strategy.dx : strategy.dx[ivpos[i]]
+    return lb[i]:T(dx):ub[i]
+end
+
+function grid_axes(strategy::GridTraining, kind, ivpos, bounds, pinned)
     return map(eachindex(ivpos)) do i
-        dx = strategy.dx isa Number ? strategy.dx : strategy.dx[ivpos[i]]
-        axis = collect(T, lb[i]:T(dx):ub[i])
+        axis = collect(eltype(first(bounds)), _grid_range(strategy, ivpos, bounds, i))
         kind == :pde && filter!(v -> !(v in pinned[i]), axis)
         axis
     end
@@ -359,7 +365,10 @@ end
 
 function collocation_count(strategy::GridTraining, kind, ivpos, bounds, pinned)
     isempty(ivpos) && return 1
-    return prod(length, grid_axes(strategy, kind, ivpos, bounds, pinned))
+    return prod(eachindex(ivpos)) do i
+        axis = _grid_range(strategy, ivpos, bounds, i)
+        kind == :pde ? count(!in(pinned[i]), axis) : length(axis)
+    end
 end
 
 function sample_points(strategy::GridTraining, block::ResidualBlock, rng)
