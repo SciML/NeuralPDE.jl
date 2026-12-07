@@ -301,6 +301,17 @@ function _initial_coefficient(value, prior, parameter)
     )
 end
 
+# Residuals may be undefined outside a coefficient's prior support and Adam is
+# unconstrained, so only the network weights are optimized.
+function _warm_start_problem(prob, θ0, n_nn)
+    length(θ0) == n_nn && return remake(prob; u0 = θ0)
+    coefficients = θ0[(n_nn + 1):end]
+    objective = (weights, p) -> prob.f.f(vcat(weights, coefficients), p)
+    return SciMLBase.OptimizationProblem(
+        SciMLBase.OptimizationFunction(objective, AutoForwardDiff()), θ0[1:n_nn], prob.p
+    )
+end
+
 """
     ahmc_bayesian_pinn_pde(pde_system, discretization;
         draw_samples = 1000, bcstd = [0.01], l2std = [0.05], phystd = [0.05],
@@ -342,12 +353,13 @@ matching the system independent variables in order.
 * `l2std`: one observation noise standard deviation per dependent variable.
 * `priorsNNw`: `(mean, std)` of the isotropic Normal prior on network weights.
 * `param`: prior distributions in the order of the estimated `PDESystem` parameters
-  (`param_estim = true`). The optimization problem is initialized at the prior median
-  for coefficients with no model initial value: an absent `initial_conditions` entry
-  and default, or an entry or default that is `missing` or `nothing`, which are
-  placeholders treated as unset. The sampler also uses the prior
-  median if a supplied value or its prior log density is nonfinite. Each fallback
-  median must be finite with finite prior log density.
+  (`param_estim = true`). Each must be a `Distributions.ContinuousUnivariateDistribution`,
+  since HMC cannot move between the points of a discrete support. The optimization
+  problem is initialized at the prior median for coefficients with no model initial
+  value: an absent `initial_conditions` entry and default, or an entry or default that
+  is `missing` or `nothing`, which are placeholders treated as unset. The sampler also
+  uses the prior median if a supplied value or its prior log density is nonfinite. Each
+  fallback median must be finite with finite prior log density.
 * `nchains`: number of MCMC chains.
 * `Kernel`, `Adaptorkwargs`, `Integratorkwargs`: AdvancedHMC sampling controls.
 * `saveats`: grid spacing per independent variable for the ensemble solution.
@@ -357,9 +369,9 @@ matching the system independent variables in order.
   HMC chain (default `500` for forward problems, `0` when `param_estim = true`).
   Set to `0` to sample directly from the network initialization. The objective
   contains physics/BC residuals, not the data likelihood or priors. Inverse problems
-  default to a cold start because this objective can favor degenerate parameter
-  values. With explicit pretraining, estimated PDE parameters are reset to the same
-  starting values selected by the `param` initialization rule before sampling.
+  default to a cold start. With explicit pretraining, Adam updates only the network
+  weights, and the estimated PDE parameters stay at the starting values selected by
+  the `param` initialization rule.
 * `progress`, `verbose`: AdvancedHMC verbosity.
 
 The standard deviations `phystd`, `bcstd`, `l2std` (when a dataset is supplied), and
@@ -427,6 +439,14 @@ function NeuralPDE.ahmc_bayesian_pinn_pde(
     ninv == length(ps) || error(
         "`param` length $ninv does not match number of estimated PDE parameters $(length(ps))"
     )
+    for (coefficient, prior) in zip(ps, param)
+        prior isa Distributions.ContinuousUnivariateDistribution || throw(
+            ArgumentError(
+                "The prior of estimated PDE parameter `$coefficient` must be a continuous " *
+                    "univariate distribution, got $prior"
+            )
+        )
+    end
     p = if pinn.param_estim
         ics = initial_conditions(pde_system)
         [
@@ -528,16 +548,14 @@ function NeuralPDE.ahmc_bayesian_pinn_pde(
         # Keep backend inference specific to ForwardDiff.
         hamiltonian = Hamiltonian(metric, ℓπ, Val(:ForwardDiff))
         if pretrain_iters > 0
-            train_prob = remake(prob; u0 = θ0)
             tres = SciMLBase.solve(
-                train_prob, Adam(0.01); maxiters = pretrain_iters
+                _warm_start_problem(prob, θ0, n_nn), Adam(0.01); maxiters = pretrain_iters
             )
             # `solve` on the PDEBase discretization wraps the result into a
             # `PDENoTimeSolution`, whose `u` is the depvar => grid dictionary; the raw
             # minimizer lives on `original_sol`.
             optsol = hasproperty(tres, :original_sol) ? tres.original_sol : tres
-            θ0 = collect(Float64, optsol.u)
-            θ0[(n_nn + 1):end] .= initial_coefficients
+            θ0 = vcat(collect(Float64, optsol.u), initial_coefficients)
             if verbose
                 @printf(
                     "Pretrain objective after %d Adam steps: %g\n",

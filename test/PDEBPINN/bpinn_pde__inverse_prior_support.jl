@@ -159,3 +159,61 @@ end
     end
     @test LogDensityProblems.capabilities(target) == LogDensityProblems.LogDensityOrder{0}()
 end
+
+@testset "Bayesian PDE inverse coefficients require continuous univariate priors" begin
+    @parameters x a b
+    @variables u(..)
+    @named sys = PDESystem(
+        Differential(x)(u(x)) ~ a + b, [u(0.0) ~ 0.0], [x ∈ Interval(0.0, 1.0)], [x],
+        [u(x)], [a, b]
+    )
+    disc = BayesianPINN(
+        Lux.Chain(Lux.Dense(1, 1)), GridTraining(0.5);
+        param_estim = true, dataset = ([[0.5 0.5; 1.0 1.0]], nothing), rng = Xoshiro(103)
+    )
+    @testset "$(nameof(typeof(prior)))" for prior in (
+            Bernoulli(0.5), Poisson(2.0), MvNormal(zeros(1), I),
+        )
+        @test_throws(
+            ["ArgumentError", "`b` must be a continuous univariate distribution"],
+            ahmc_bayesian_pinn_pde(
+                sys, disc; param = [Normal(0.0, 2.0), prior], draw_samples = 4,
+                saveats = [0.5], phystd = [0.4], bcstd = [0.4], l2std = [0.4]
+            )
+        )
+    end
+end
+
+# `additional_loss` enters the Adam warm start and not the sampled density, so it observes
+# exactly the parameters Adam visits.
+@testset "Bayesian PDE inverse warm start keeps coefficients fixed" begin
+    @parameters x k
+    @variables u(..)
+    start = 0.005
+    @named sys = PDESystem(
+        Differential(x)(u(x)) ~ 10.0 + bpinn_positive_rate(k), [u(0.0) ~ 0.0],
+        [x ∈ Interval(0.0, 1.0)], [x], [u(x)], [k];
+        initial_conditions = Dict(k => start)
+    )
+    coefficients, weights = Float64[], Vector{Float64}[]
+    function record(phi, θ, p)
+        push!(coefficients, bpinn_primal(only(p)))
+        push!(weights, bpinn_primal.(θ.u))
+        return zero(eltype(θ.u))
+    end
+    disc = BayesianPINN(
+        Lux.Chain(Lux.Dense(1, 1)), GridTraining(0.5); additional_loss = record,
+        param_estim = true, dataset = ([[0.05 0.5; 0.1 1.0]], nothing), rng = Xoshiro(103)
+    )
+    Random.seed!(103)
+    sol = ahmc_bayesian_pinn_pde(
+        sys, disc; param = [LogNormal(log(start), 1.0)], pretrain_iters = 3,
+        draw_samples = 12, numensemble = 4, saveats = [0.5], phystd = [0.3],
+        bcstd = [0.3], l2std = [0.3]
+    )
+    @test !isempty(coefficients)
+    @test all(==(start), coefficients)
+    @test first(weights) != last(weights)
+    @test length(sol.original.samples) == 12
+    @test all(s -> last(s) > 0, sol.original.samples)
+end
