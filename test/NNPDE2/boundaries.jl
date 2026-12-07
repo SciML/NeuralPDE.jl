@@ -56,6 +56,26 @@ end
     @test !any(==(0.0), X[1, :])
 end
 
+@testset "boundary pins exhausting a PDE grid axis" begin
+    @parameters x y
+    @variables u(..)
+    Dx = Differential(x)
+    eq = Dx(u(x, y)) ~ 1.0
+    bcs = [u(x + u(0, 0) + u(1, 0), 0) ~ 0.0]
+    domains = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    @named pde_system = PDESystem(eq, bcs, domains, [x, y], [u(x, y)])
+    chain = Chain(Dense(2, 4, tanh), Dense(4, 1))
+    coarse = PhysicsInformedNN(chain, GridTraining([1.0, 0.25]))
+    @test_throws ArgumentError discretize(pde_system, coarse)
+    @test_throws "independent variable 1" discretize(pde_system, coarse)
+    @test_throws "smaller `dx`" discretize(pde_system, coarse)
+
+    fine = PhysicsInformedNN(chain, GridTraining([0.5, 0.25]))
+    @test pinn_metadata(symbolic_discretize(pde_system, fine)).blocks[1].npoints == 4
+    prob = discretize(pde_system, fine)
+    @test isfinite(prob.f(prob.u0, prob.p))
+end
+
 @testset "unsupported constructs give clear errors" begin
     @parameters x
     @variables u(..)
