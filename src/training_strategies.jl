@@ -352,7 +352,17 @@ function grid_axes(strategy::GridTraining, kind, ivpos, bounds, pinned)
     return map(eachindex(ivpos)) do i
         dx = strategy.dx isa Number ? strategy.dx : strategy.dx[ivpos[i]]
         axis = collect(T, lb[i]:T(dx):ub[i])
-        kind == :pde && filter!(v -> !(v in pinned[i]), axis)
+        if kind == :pde
+            filter!(v -> !(v in pinned[i]), axis)
+            isempty(axis) && throw(
+                ArgumentError(
+                    "`GridTraining` leaves no PDE collocation points for independent \
+                    variable $(ivpos[i]) of the `PDESystem` on [$(lb[i]), $(ub[i])]: no \
+                    grid value with spacing $dx is free of boundary pins. Use a \
+                    smaller `dx`."
+                )
+            )
+        end
         axis
     end
 end
