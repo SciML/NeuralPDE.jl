@@ -435,3 +435,25 @@ end
         @test isequal(get_domain(missing_axis), saved)
     end
 end
+
+@testset "opt-in composition derivatives" begin
+    @parameters x y
+    @variables u(..)
+    Dx = Differential(x)
+    domains = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    chain = Chain(Dense(2, 1))
+    # u(a, b) = 3a + 5b; the chain rule gives 5 times the slope of b(x).
+    for (arg, expected) in [(2x, 10.0), (1 - x, -5.0), (x + 1, 5.0), (2y, 0.0)]
+        sys = PDESystem(
+            [Dx(u(0.0, arg)) ~ expected], [u(0.0, 0.0) ~ 0.0],
+            domains, [x, y], [u(x, y)]; name = :composition
+        )
+        disc = PhysicsInformedNN(
+            chain, GridTraining(0.25); init_params = [3.0, 5.0, 0.0],
+            derivative = FiniteDifferenceDerivative(composition = true), rng = Xoshiro(9)
+        )
+        prob = discretize(sys, disc)
+        residual = getu(prob, pinn_metadata(prob).blocks[1].residual)(prob)
+        @test residual ≈ zeros(size(residual)) atol = 1.0e-7
+    end
+end

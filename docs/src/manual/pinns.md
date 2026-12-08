@@ -188,6 +188,24 @@ accuracy still need checking. A finite penalty can trade boundary error for a sm
 PDE residual when the trial space cannot represent the PDE solution. If both residuals
 can vanish simultaneously, the two policies can share a minimizer.
 
+## Composition derivatives
+
+`FiniteDifferenceDerivative()` translates literal arguments along their declared input
+slots when applying a derivative. To differentiate the mathematical composition with
+literal arguments held fixed, opt in with:
+
+```julia
+disc = PhysicsInformedNN(chain, GridTraining(0.1);
+    derivative = FiniteDifferenceDerivative(composition = true))
+```
+
+For example, if `u(a, b) = 3a + 5b`, then `Differential(x)(u(0, 2x))`
+is 10 in composition mode; the default is 13. The option applies to all literal
+arguments, including nested calls and boundary derivatives: `Differential(x)(u(0, y))`
+is zero in composition mode. Keep the default for existing models that rely on
+literal-slot boundary derivatives, or express those partial derivatives separately
+before opting in. Finite-difference truncation and rounding errors still apply.
+
 ## Spatial derivatives with Enzyme
 
 Select `derivative = EnzymeForwardDerivative()` when constructing
@@ -248,16 +266,18 @@ of `x`). Such an argument needs no domain of its own: an infinite one is declare
 discretization only, the `PDESystem` you pass in is never modified, and a declared
 independent variable without a domain is still reported as missing.
 
-Derivatives of general calls follow the plain-call convention of the finite-difference
-backend: the shift of `Differential(x)` translates every argument that contains `x`
-(`Dx(u(2x))` shifts `2x`) and also a literal in the slot of `x`, as for the boundary
-derivative `Dx(u(1.0))`. Writing ``∂_k u`` for the derivative of `u(x, y)` with respect to
-its ``k``-th argument, `Dx(u(0.0, 2x))` is ``∂_1 u + 2 ∂_2 u`` at ``(0, 2x)``, the same value
-as when the domain of `2x` is declared explicitly, and `Dx(u(0.0, 2y))` is the boundary
-derivative ``∂_1 u`` at ``(0, 2y)``. It is not the derivative of the map `x ↦ u(0.0, 2x)`
-with the literal held fixed. Inside an `Integral` integrand the literals follow the same
-convention:
+With the default `FiniteDifferenceDerivative()`, derivatives of general calls follow the
+plain-call finite-difference convention: the shift of `Differential(x)` translates every
+argument that contains `x` (`Dx(u(2x))` shifts `2x`) and also a literal in the slot of `x`,
+as for the boundary derivative `Dx(u(1.0))`. Writing ``∂_k u`` for the derivative of
+`u(x, y)` with respect to its ``k``-th argument, `Dx(u(0.0, 2x))` is ``∂_1 u + 2 ∂_2 u`` at
+``(0, 2x)``, the same value as when the domain of `2x` is declared explicitly, and
+`Dx(u(0.0, 2y))` is the boundary derivative ``∂_1 u`` at ``(0, 2y)``. It is not the
+derivative of the map `x ↦ u(0.0, 2x)` with the literal held fixed. Inside an `Integral`
+integrand the literals follow the same convention:
 `Integral(τ in Interval(0, 1))(Dx(u(0.0, 2τ)))` integrates ``∂u/∂x`` at ``x = 0``.
+In [composition mode](@ref "Composition derivatives") that integrand is zero because the
+literal is held fixed.
 
 The quadrature rule is fixed-node only so the lowered term is a static array
 expression (Reactant compatible); it defaults to `Integrals.GaussLegendre`, inherits
