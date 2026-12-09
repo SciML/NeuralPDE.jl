@@ -291,6 +291,40 @@ pull request [JuliaSymbolics/Symbolics.jl#942](https://github.com/JuliaSymbolics
 is not part of the Symbolics version NeuralPDE depends on, so those operators are
 written componentwise, including `Differential.(collect(x))`.
 
+For the heat equation, sum the second derivatives over the spatial components to
+build the Laplacian without writing one term per dimension. Here the initial
+condition is a product of sines, and the boundary conditions fix the solution to
+zero on both faces of each spatial axis.
+
+```@example heat_laplacian
+using NeuralPDE, Lux
+using DomainSets: Interval
+
+d = 3
+@parameters t x[1:d]
+@variables u(..)
+xs = collect(x)
+temperature = u(t, x)
+laplacian = sum((Differential(xi)^2)(temperature) for xi in xs)
+eq = Differential(t)(temperature) ~ laplacian
+
+bcs = [u(0.0, x) ~ prod(sinpi.(xs))]
+for i in eachindex(xs), side in (0.0, 1.0)
+    face = [j == i ? side : xs[j] for j in eachindex(xs)]
+    push!(bcs, u(t, face) ~ 0.0)
+end
+domains = [t ∈ Interval(0.0, 1.0); [xi ∈ Interval(0.0, 1.0) for xi in xs]]
+@named heat = PDESystem(eq, bcs, domains, [t, x], [temperature])
+
+chain = Chain(Dense(d + 1, 8, tanh), Dense(8, 1))
+disc = PhysicsInformedNN(chain, StochasticTraining(32))
+sys = symbolic_discretize(heat, disc); # hide
+blocks = pinn_metadata(sys).blocks; # hide
+@assert length(first(blocks).ivs) == d + 1 # hide
+@assert length(blocks) == 2d + 2 # hide
+eq
+```
+
 ## The `PhysicsInformedNN` Discretizer
 
 ```@docs
