@@ -13,7 +13,6 @@ using FastGaussQuadrature: gausslegendre
 using ForwardDiff: ForwardDiff
 using Functors: Functors, fmap
 using Integrals: Integrals, CubatureJLh, GaussLegendre, QuadGKJL
-using LinearAlgebra: I
 using Lux: Lux, Chain, Dense, StatefulLuxLayer
 using Lux: FromFluxAdaptor, recursive_eltype
 using NeuralOperators: DeepONet
@@ -24,7 +23,7 @@ using Optimisers: Optimisers, Adam
 using Optimization: Optimization
 using OptimizationOptimisers: OptimizationOptimisers
 using PDEBase: PDEBase
-using Printf: @printf
+using Printf: @sprintf
 using Random: Random, AbstractRNG
 using RecursiveArrayTools: DiffEqArray
 using RuntimeGeneratedFunctions: RuntimeGeneratedFunctions
@@ -34,6 +33,9 @@ using SciMLBase: SciMLBase, BatchIntegralFunction, DAEProblem, IntegralProblem,
     ReturnCode, SDEProblem, discretize, init, isinplace, remake, solve,
     symbolic_discretize
 using SciMLPublic: @public
+using SciMLLogging: SciMLLogging, @SciMLMessage, @verbosity_specifier, AbstractVerbosityPreset,
+    AbstractVerbositySpecifier, All, Detailed, ErrorLevel, InfoLevel, MessageLevel, Minimal, None, Silent,
+    Standard
 using Statistics: Statistics, mean
 using QuasiMonteCarlo: QuasiMonteCarlo, LatinHypercubeSample
 using WeightInitializers: glorot_uniform, zeros32
@@ -47,7 +49,7 @@ using ModelingToolkitBase: ModelingToolkitBase, @mtkcompile, @named, @parameters
 using Symbolics: Symbolics, Differential, Equation, Integral, arguments, iscall, Num, operation,
     wrap, @register_symbolic, @variables
 using SymbolicUtils: SymbolicUtils, getmetadata, unwrap
-using SymbolicIndexingInterface: SymbolicIndexingInterface, getu, setp
+using SymbolicIndexingInterface: SymbolicIndexingInterface, getp, getu, setp
 
 # Needed for the Bayesian Stuff
 using Distributions: Distributions, Distribution, Normal
@@ -122,6 +124,7 @@ include("discretize.jl")
 include("pde_solution.jl")
 include("distill.jl")
 
+include("verbosity.jl")
 include("ode_solve.jl")
 include("dae_solve.jl")
 include("pino_ode_solve.jl")
@@ -158,7 +161,7 @@ export ModelingToolkit, Differential, Integral, PDESystem, mtkcompile, unknowns,
 
 @public AbstractDerivativeLowering, PINNMetadata, ResidualBlock, TrialNetwork,
     AdditionalLoss, nn_eval, nn_eval_row, nn_jvp, nn_vcat, nn_veccat, quadrature,
-    QuadratureIntegrand,
+    QuadratureIntegrand, NeuralPDEVerbosity,
     default_adtype, lower, lower_derivative, trial_function,
     collocation_count, sample_points, resamples, uses_quadrature_weights
 

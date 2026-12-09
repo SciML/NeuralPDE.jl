@@ -1,6 +1,6 @@
 using SciMLTesting, NeuralPDE, Test
 
-# Load every weak dependency so run_qa also scans NeuralPDE's package extensions.
+# Load the BPINN weak dependencies so run_qa also scans its extension.
 using AdvancedHMC, LogDensityProblems, MCMCChains
 
 # Kept in sync with the reexport `export` blocks in src/NeuralPDE.jl.
@@ -46,10 +46,18 @@ end
     @test isempty(offenders)
 end
 
+@testset "QA load stack" begin
+    @test Base.identify_package("OptimizationReactant") === nothing
+end
+
 run_qa(
     NeuralPDE;
     reexports_allow = REEXPORTS,
     ei_kwargs = (;
+        # Used only by the code `@verbosity_specifier` generates in src/verbosity.jl.
+        no_stale_explicit_imports = (;
+            ignore = (:MessageLevel,),
+        ),
         # Retain the reviewed Base.mapany, Base.Broadcast.dottable,
         # SymbolicUtils._iszero, and Symbolics.variables calls. ForwardDiff does not
         # declare its derivative entry points public, and AdvancedHMC has no public
