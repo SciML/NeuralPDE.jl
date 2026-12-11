@@ -25,7 +25,26 @@ An array argument, as in `u(t, x)` with `@parameters x[1:d]`, is packed into the
 network input `[t; vec(x)]` before lowering. `Differential(x[i])` is the derivative
 along that packed slot. The declared grouping is stored on the [`TrialNetwork`](@ref).
 """
-SciMLBase.symbolic_discretize(::PDESystem, ::PhysicsInformedNN)
+function SciMLBase.symbolic_discretize(
+        pdesys::PDESystem, disc::PhysicsInformedNN; checks = true
+    )
+    # Preview the next initialization without consuming the caller's training stream.
+    # Keep generators without a snapshot operation usable for symbolic lowering.
+    rng = disc.rng
+    if applicable(copy, rng)
+        rng = try
+            copy(rng)
+        catch err
+            err isa ArgumentError || rethrow()
+            rng
+        end
+    end
+    preview = PhysicsInformedNN(
+        disc.chain, disc.strategy, disc.init_params, rng, disc.derivative, disc.param_estim,
+        disc.additional_loss, disc.boundary_policy, disc.integral_alg, disc.eval_points
+    )
+    return _symbolic_discretize(pdesys, preview; checks)
+end
 
 """
     CollocationSpace
@@ -412,7 +431,7 @@ function SciMLBase.discretize(
         pdesys::PDESystem, disc::PhysicsInformedNN; adtype = nothing, p = (),
         kwargs...
     )
-    sys = symbolic_discretize(pdesys, disc)
+    sys = _symbolic_discretize(pdesys, disc)
     md = pinn_metadata(sys)
     adtype = isnothing(adtype) ? default_adtype(md) : adtype
     csys = complete(sys)
