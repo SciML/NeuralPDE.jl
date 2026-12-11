@@ -11,9 +11,7 @@
 # of the system with an infinite domain for every such missing entry; these are never
 # sampled as free collocation coordinates (`s.ivs` comes from the declared independent
 # variables). The caller's `PDESystem` is never modified.
-function SciMLBase.symbolic_discretize(
-        pdesys::PDESystem, disc::PhysicsInformedNN; checks = true
-    )
+function _symbolic_discretize(pdesys, disc; checks = true)
     expanded, packing = expand_array_arguments(pdesys)
     expanded = _declare_missing_domains(expanded)
     _check_grid_spacing(disc, packing)

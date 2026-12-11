@@ -1,6 +1,7 @@
 include(joinpath(@__DIR__, "..", "helpers", "pinn_setup.jl"))
 using ModelingToolkitBase: get_domain, get_ps, getdefault
 using SymbolicIndexingInterface: getu, getp
+using StableRNGs: StableRNG
 using Zygote, ForwardDiff, Enzyme, LinearAlgebra, Statistics, ADTypes, ComponentArrays
 
 @parameters x y
@@ -180,6 +181,49 @@ end
     res = solve(prob, Adam(0.01); maxiters = 20)
     wprob = remake(prob; u0 = res.original_sol.u)
     @test wprob.u0 == res.original_sol.u
+end
+
+@testset "PINN initialization preserves the supplied stream ($R)" for R in
+    (Xoshiro, MersenneTwister, StableRNG)
+    layer = Dense(2, 1; use_bias = false, init_weight = (rng, m, n) -> rand(rng, Float64, m, n))
+    rng = R(151)
+    reference = R(151)
+    for i in 1:3
+        d = PhysicsInformedNN(layer, StochasticTraining(16); rng)
+        @test rng == reference
+        if i > 1
+            sys = symbolic_discretize(pde_system, d)
+            @test rng == reference
+            @test getdefault(only(pinn_metadata(sys).networks).θ) ==
+                vec(rand(copy(reference), Float64, 1, 2))
+        end
+        p = discretize(pde_system, d)
+        @test p.u0 == vec(rand(reference, Float64, 1, 2))
+        for b in pinn_metadata(p).blocks
+            @test getp(p, b.xs)(p) == rand(reference, Float64, length(b.ivs), b.npoints)
+        end
+        @test rng == reference
+    end
+end
+
+struct LiveMatrixRNG <: AbstractRNG
+    inner::Xoshiro
+end
+
+Base.copy(::LiveMatrixRNG) = throw(ArgumentError("copy unsupported"))
+Random.rand(rng::LiveMatrixRNG, ::Type{Float32}, m::Int, n::Int) = rand(rng.inner, Float32, m, n)
+
+@testset "symbolic initialization accepts a matrix-only RNG without copy support" begin
+    rng = LiveMatrixRNG(Xoshiro(3))
+    layer = Dense(2, 1; use_bias = false, init_weight = (r, m, n) -> rand(r, Float32, m, n))
+    d = PhysicsInformedNN(layer, StochasticTraining(16); rng, init_params = Float32[0.5, 0.25])
+    sys = symbolic_discretize(pde_system, d)
+    @test getdefault(only(pinn_metadata(sys).networks).θ) == Float32[0.5, 0.25]
+    p = discretize(pde_system, d)
+    points = getp(p, first(pinn_metadata(p).blocks).xs)(p)
+    @test points isa Matrix{Float32}
+    @test size(points) == (2, 16)
+    @test all(isfinite, points)
 end
 
 @testset "cost weights and quadrature weights" begin
