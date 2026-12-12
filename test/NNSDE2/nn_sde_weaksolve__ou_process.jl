@@ -61,7 +61,9 @@ using Test
 
     # MSE across all x
     diff = u_real .- u_predict
-    @test mean(vcat([abs2.(diff_i) for diff_i in diff]...)) < 1.0e-2
+    mse = mean(vcat([abs2.(diff_i) for diff_i in diff]...))
+    println("OU process: objective=$(sol_OU.objective) mse=$mse")
+    @test mse < 1.0e-2
 
     # Compare with analytic OU solution Plotting
     # using Plots
