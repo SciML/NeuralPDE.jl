@@ -44,7 +44,8 @@ Fokker-Planck equation over the spatial interval from `x_0` to `x_end`.
 - `dx`: Spatial grid spacing used to evaluate the solution.
 - `σ_var_bc`: Width of the Gaussian approximation to the initial condition.
 - `λ_ic`, `λ_norm`: Initial-condition and normalization loss weights.
-- `distrib`: Initial probability distribution.
+- `distrib`: Initial probability distribution. For scalar problems the density is
+  matched at `u0` and across the spatial grid at the initial time.
 - `strategy`: Optional training strategy.
 - `autodiff`: Whether to use automatic differentiation for temporal derivatives.
 - `batch`: Whether to batch training points.
@@ -262,6 +263,14 @@ function normalization_mass(integrand, x_0, x_end, θ, norm_loss_alg)
     return solve(prob, norm_loss_alg; reltol = 1.0e-4, abstol = 1.0e-4)[1]
 end
 
+# A value at u0 and unit mass do not determine the initial density. Keep the point
+# constraint for peaks between grid nodes and fit the profile in a single batch.
+function _sdepinn_initial_loss(distrib, xs, t₀)
+    points = permutedims(hcat(xs, fill(t₀, length(xs))))
+    target = Distributions.pdf.(Ref(distrib), xs)
+    return (phi, θ) -> mean(abs2, vec(phi(points, θ)) .- target)
+end
+
 function SciMLBase.__solve(
         prob::SciMLBase.AbstractSDEProblem,
         alg::SDEPINN,
@@ -372,8 +381,13 @@ function SciMLBase.__solve(
         return loss
     end
 
+    initial_loss = if u0 isa Number
+        _sdepinn_initial_loss(distrib, x_0:dx:x_end, t₀)
+    end
     function combined_additional(phi, θ, _)
-        return λ_norm * norm_loss(phi.p̂, θ.p̂)
+        loss = λ_norm * norm_loss(phi.p̂, θ.p̂)
+        isnothing(initial_loss) && return loss
+        return loss + λ_ic * initial_loss(phi.p̂, θ.p̂)
     end
 
     # Discretization - GridTraining only
