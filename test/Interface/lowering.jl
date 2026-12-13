@@ -381,6 +381,65 @@ end
     @test !occursin("nn_vcat", string(pinn_metadata(pprob).blocks[1].residual))
 end
 
+@testset "opt-in composition derivatives for mixed literal slots" begin
+    @parameters x y
+    @variables u(..)
+    Dx = Differential(x)
+    chain = Chain(Dense(2, 1))
+    init = [3.0, 5.0, 0.0]  # exact network u(a, b) = 3a + 5b
+    domains = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+
+    equations = function (scaled, reflected, shifted, nested, plain)
+        return [
+            Dx(u(0.0, 2x)) ~ scaled,
+            Dx(u(0.0, 1 - x)) ~ reflected,
+            Dx(u(0.0, x + 1)) ~ shifted,
+            Dx(u(u(0.0, y), 2x)) ~ nested,
+            Dx(u(0.0, y)) ~ plain,
+        ]
+    end
+    labels = ("scaled", "reflected", "shifted", "nested", "plain boundary")
+    residuals = function (composition, values...)
+        sys = PDESystem(
+            equations(values...), [u(0.0, 0.0) ~ 0.0], domains, [x, y], [u(x, y)];
+            name = :mixed_composition
+        )
+        disc = PhysicsInformedNN(
+            chain, GridTraining(0.25); init_params = init, rng = Xoshiro(12),
+            composition_derivative = composition
+        )
+        prob = discretize(sys, disc)
+        md = pinn_metadata(prob)
+        return prob, md, [getu(prob, b.residual)(prob) for b in md.blocks[1:5]]
+    end
+
+    # Historical default: the literal in the differentiated slot moves as well. For
+    # u(a, b) = 3a + 5b these are, respectively, 3 + 2·5, 3 - 5, 3 + 5 and
+    # 3·3 + 2·5; the plain boundary derivative remains ∂u/∂a = 3.
+    _, _, default = residuals(false, 13.0, -2.0, 8.0, 19.0, 3.0)
+    for (label, r) in zip(labels, default)
+        @test r ≈ zeros(size(r)) atol = 1.0e-7
+    end
+
+    # Opt-in composition: x ↦ u(0, 2x), x ↦ u(0, 1 - x), x ↦ u(0, x + 1) and
+    # x ↦ u(u(0, y), 2x) differentiate with the literal slots fixed.
+    cprob, cmd, composition = residuals(true, 10.0, -5.0, 5.0, 10.0, 3.0)
+    for (label, r) in zip(labels, composition)
+        @test r ≈ zeros(size(r)) atol = 1.0e-7
+    end
+
+    # The scaled case is also the manual central difference of x ↦ u(0, 2x): the first
+    # input row remains exactly zero rather than moving by the finite-difference step.
+    apply = getdefault(only(cmd.networks).NN)
+    X = getp(cprob, cmd.blocks[1].xs)(cprob)
+    ε = eps(Float64)^(1 / 3)
+    Xp = vcat(zeros(1, size(X, 2)), 2 .* (X .+ ε))
+    Xm = vcat(zeros(1, size(X, 2)), 2 .* (X .- ε))
+    manual = (apply(Xp, init) .- apply(Xm, init)) ./ (2ε)
+    @test composition[1] .+ 10 ≈ manual atol = 1.0e-7
+    @test manual ≈ fill(10.0, size(manual)) atol = 1.0e-7
+end
+
 @testset "discretization leaves the caller's domains untouched" begin
     @parameters x y τ
     @variables u(..)

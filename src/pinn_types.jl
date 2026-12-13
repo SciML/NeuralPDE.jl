@@ -270,6 +270,10 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
 * `rng`: the random number generator used for parameter initialization and sampling.
 * `derivative`: the [`AbstractDerivativeLowering`](@ref) used for `Differential`
   operators. Defaults to [`FiniteDifferenceDerivative`](@ref).
+* `composition_derivative`: when `true`, finite-difference derivatives of dependent-variable
+  calls that mix numeric literals with general argument expressions use composition
+  semantics: the literals stay fixed and only the argument expressions are differentiated.
+  Defaults to `false`, which preserves the historical literal-slot translation.
 * `param_estim`: when `true`, the parameters of the `PDESystem` are added to the
   unknowns of the generated `System` and co-optimized with the network weights.
 * `additional_loss`: an optional function `(phi, θ, p) -> loss` added as an extra cost.
@@ -313,13 +317,15 @@ sol = solve(prob, Adam(0.01); maxiters = 1000)
     boundary_policy::Symbol
     integral_alg
     eval_points::Int
+    composition_derivative::Bool
 end
 
 function PhysicsInformedNN(
         chain, strategy::AbstractTrainingStrategy; init_params = nothing,
         rng::AbstractRNG = Random.default_rng(), derivative = FiniteDifferenceDerivative(),
         param_estim::Bool = false, additional_loss = nothing,
-        boundary_policy::Symbol = :penalty, integral_alg = nothing, eval_points::Int = 100
+        boundary_policy::Symbol = :penalty, integral_alg = nothing, eval_points::Int = 100,
+        composition_derivative::Bool = false
     )
     boundary_policy in (:penalty, :constraints) || throw(
         ArgumentError(
@@ -330,7 +336,7 @@ function PhysicsInformedNN(
     chain = chain isa AbstractArray ? map(_to_lux, chain) : _to_lux(chain)
     return PhysicsInformedNN(
         chain, strategy, init_params, rng, derivative, param_estim, additional_loss,
-        boundary_policy, integral_alg, eval_points
+        boundary_policy, integral_alg, eval_points, composition_derivative
     )
 end
 

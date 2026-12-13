@@ -249,8 +249,8 @@ discretization only, the `PDESystem` you pass in is never modified, and a declar
 independent variable without a domain is still reported as missing.
 
 Derivatives of general calls follow the plain-call convention of the finite-difference
-backend: the shift of `Differential(x)` translates every argument that contains `x`
-(`Dx(u(2x))` shifts `2x`) and also a literal in the slot of `x`, as for the boundary
+backend by default: the shift of `Differential(x)` translates every argument that contains
+`x` (`Dx(u(2x))` shifts `2x`) and also a literal in the slot of `x`, as for the boundary
 derivative `Dx(u(1.0))`. Writing ``∂_k u`` for the derivative of `u(x, y)` with respect to
 its ``k``-th argument, `Dx(u(0.0, 2x))` is ``∂_1 u + 2 ∂_2 u`` at ``(0, 2x)``, the same value
 as when the domain of `2x` is declared explicitly, and `Dx(u(0.0, 2y))` is the boundary
@@ -258,6 +258,44 @@ derivative ``∂_1 u`` at ``(0, 2y)``. It is not the derivative of the map `x �
 with the literal held fixed. Inside an `Integral` integrand the literals follow the same
 convention:
 `Integral(τ in Interval(0, 1))(Dx(u(0.0, 2τ)))` integrates ``∂u/∂x`` at ``x = 0``.
+
+### Opt-in composition derivatives
+
+Pass `composition_derivative = true` to `PhysicsInformedNN` to differentiate a mixed
+literal/general call as the composition written in the equation:
+
+```julia
+disc = PhysicsInformedNN(chain, strategy; composition_derivative = true)
+```
+
+With this option the numeric literals of a general dependent-variable call stay fixed in
+the finite-difference stencil, while every non-literal argument expression is differentiated
+by the chain rule. For the same two-argument network the mixed-call values are:
+
+| expression | default | `composition_derivative = true` |
+|:---|:---|:---|
+| `Dx(u(0.0, 2x))` | ``∂_1 u + 2 ∂_2 u`` | ``2 ∂_2 u`` |
+| `Dx(u(0.0, 1 - x))` | ``∂_1 u - ∂_2 u`` | ``-∂_2 u`` |
+| `Dx(u(0.0, x + 1))` | ``∂_1 u + ∂_2 u`` | ``∂_2 u`` |
+
+A plain call is unchanged: `Dx(u(0.0, y))` remains the boundary derivative ``∂_1 u``.
+Nested plain calls inside a general argument are part of the composition, so an outer
+stencil does not move their literals either. If the composed expression does not depend on
+the differentiated variable, its derivative lowers to zero. The option applies consistently
+to derivative operators inside `Integral` integrands. `EnzymeForwardDerivative` does not
+support transformed network arguments, so this mode currently applies to
+`FiniteDifferenceDerivative` lowering.
+
+#### Migration notes
+
+The default is unchanged, so existing systems need no migration unless they opt in. Before
+setting `composition_derivative = true`, audit every derivative of a call that mixes a
+numeric literal with a transformed argument. The historical literal-slot contribution is
+removed under composition semantics: with `u(a, b) = 0.7a + 1.1b + 0.3`, for example,
+`Dx(u(0.0, 2x))` changes from `0.7 + 2.2 = 2.9` to `2.2`. If that boundary-slot contribution
+is intended, keep the default or rewrite the condition with a plain call such as
+`Dx(u(0.0, y))`. The keyword applies to the whole discretization, so all mixed-call
+derivatives in one `PhysicsInformedNN` must be migrated together.
 
 The quadrature rule is fixed-node only so the lowered term is a static array
 expression (Reactant compatible); it defaults to `Integrals.GaussLegendre`, inherits

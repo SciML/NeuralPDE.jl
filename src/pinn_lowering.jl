@@ -15,6 +15,33 @@ struct LoweringContext{X, I, G, N, P, D, T, E}
     integral_alg::E       # fixed-node rule for `Integral` terms
     extras::Vector{Any}   # parameters created by integral lowering (qf, ξ, w)
     tag::Symbol           # block tag used to name created parameters
+    # Whether general calls are lowered as compositions with fixed literal slots.
+    composition::Bool
+    # Shift at the entry of the innermost enclosing general-call argument, or `nothing`.
+    # Plain-call literals move only by `shift - literal_base`, so an outer finite
+    # difference of `u(u(0.0, y), 2x)` does not move the inner `0.0`.
+    literal_base::Union{Nothing, Vector{T}}
+end
+
+function LoweringContext(
+        xs, iv_index, iv_global, networks, params, derivative, npoints, ::Type{T},
+        integral_alg, extras, tag, composition = false, literal_base = nothing
+    ) where {T}
+    return LoweringContext{
+        typeof(xs), typeof(iv_index), typeof(iv_global),
+        typeof(networks), typeof(params), typeof(derivative), T, typeof(integral_alg),
+    }(
+        xs, iv_index, iv_global, networks, params, derivative, npoints, T,
+        integral_alg, extras, tag, composition, literal_base
+    )
+end
+
+function _with_literal_base(ctx::LoweringContext, shift)
+    return LoweringContext(
+        ctx.xs, ctx.iv_index, ctx.iv_global, ctx.networks, ctx.params, ctx.derivative,
+        ctx.npoints, ctx.eltype, ctx.integral_alg, ctx.extras, ctx.tag, ctx.composition,
+        collect(ctx.eltype, shift)
+    )
 end
 
 _isnumber(ex) = ex isa Number || (ex isa SymbolicUtils.BasicSymbolic && SymbolicUtils.isconst(ex))
@@ -61,19 +88,38 @@ function lower(ex, ctx::LoweringContext, shift)
     return op(args...)
 end
 
+function _is_general_call(callargs, ctx::LoweringContext)
+    for a in callargs
+        a = unwrap(a)
+        (_isnumber(a) || haskey(ctx.iv_index, a)) || return true
+    end
+    return false
+end
+
 function lower_depvar(ex, ctx::LoweringContext, shift, directions = nothing)
     net = ctx.networks[operation(ex)]
     callargs = arguments(ex)
+    # Plain-call boundary convention: `Dx(u(1.0))` is ∂u/∂x at the pinned point, so the
+    # finite-difference shift is applied to the literal. In an opt-in general composition
+    # such as `Dx(u(0.0, 2x))` the derivative is of the map `x ↦ u(0.0, 2x)` and literals
+    # stay fixed; only free-coordinate / general argument rows pick up the shift (via
+    # `lower` below). A plain call nested inside a general argument moves its literals
+    # only by the shift accumulated inside that argument (`shift - literal_base`).
+    general = _is_general_call(callargs, ctx)
+    compose = general && ctx.composition
+    ctx_args = compose ? _with_literal_base(ctx, shift) : ctx
+    lshift = ctx.literal_base === nothing ? shift : shift .- ctx.literal_base
     rows = map(enumerate(callargs)) do (j, a)
         a = unwrap(a)
         if _isnumber(a)
             c = ctx.eltype(_number(a))
-            # Literal arguments translate along their slot in a derivative stencil.
-            slot = unwrap(net.args[j])
-            haskey(ctx.iv_global, slot) && (c += shift[ctx.iv_global[slot]])
+            if !compose
+                slot = unwrap(net.args[j])
+                haskey(ctx.iv_global, slot) && (c += lshift[ctx.iv_global[slot]])
+            end
             return _constant_input_row(ctx, net, c)
         end
-        r = lower(a, ctx, shift)
+        r = lower(a, ctx_args, shift)
         return _isarray(r) ? r : _constant_input_row(ctx, net, r)
     end
     X = foldl(nn_vcat, rows)

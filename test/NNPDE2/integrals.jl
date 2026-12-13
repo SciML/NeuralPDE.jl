@@ -290,6 +290,30 @@ end
     @test isequal(domains, saved)
 end
 
+@testset "opt-in composition derivatives apply inside integrands" begin
+    # Exact network u(a, b) = 3a + 5b. The integrand is independent of τ, so integration
+    # over [0, 1] is the identity. The default moves the pinned x-slot literal as well
+    # (3 + 2·5 = 13); composition semantics keep it fixed (2·5 = 10).
+    @parameters x y τ
+    @variables u(..)
+    Dx = Differential(x)
+    I = Integral(τ in DomainSets.ClosedInterval(0.0, 1.0))
+    for (composition, expected) in ((false, 13.0), (true, 10.0))
+        sys = PDESystem(
+            [I(Dx(u(0.0, 2x))) ~ expected], [u(0.0, 0.0) ~ 0.0],
+            [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)], [x, y], [u(x, y)];
+            name = :integral_composition
+        )
+        disc = PhysicsInformedNN(
+            Chain(Dense(2, 1)), GridTraining(0.25); init_params = [3.0, 5.0, 0.0],
+            composition_derivative = composition
+        )
+        prob = discretize(sys, disc)
+        r = getu(prob, pinn_metadata(prob).blocks[1].residual)(prob)
+        @test r ≈ zeros(size(r)) atol = 1.0e-7
+    end
+end
+
 @testset "gradients flow through quadrature terms" begin
     @parameters t tau
     @variables x(..)

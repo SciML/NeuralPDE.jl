@@ -325,7 +325,7 @@ function residual_block(eq, kind, index, s::CollocationSpace, derivative, disc)
     ctx = LoweringContext(
         xs === nothing ? nothing : unwrap(xs), iv_index, iv_global, s.netmap,
         s.param_syms, derivative, npoints, T, _integral_alg(disc), extras,
-        Symbol(kind, index)
+        Symbol(kind, index), disc.composition_derivative
     )
     residual = lower(ex, ctx, zeros(T, length(s.ivs)))
     return ResidualBlock(
