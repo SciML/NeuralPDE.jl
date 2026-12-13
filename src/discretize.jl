@@ -310,23 +310,67 @@ Base.size(::FixedStateVector{N}) where {N} = (N,)
 Base.getindex(x::FixedStateVector, i::Int) = x.values[i]
 Base.getindex(::FixedStateVector{N, Float32, Val{values}}, i::Int) where {N, values} = values[i]
 
-_prepare_fixed_state(::Type{T}, x::Tuple) where {T} = map(v -> _prepare_fixed_state(T, v), x)
-function _prepare_fixed_state(::Type{T}, x::NamedTuple{names}) where {T, names}
+_fixed_state_vector_storage(layer, name) = false
+
+_state_child_layer(layer, name) = nothing
+function _state_child_layer(layers::NamedTuple, name)
+    return hasfield(typeof(layers), name) ? getfield(layers, name) : nothing
+end
+function _state_child_layer(layer::AbstractLuxContainerLayer{fields}, name) where {fields}
+    if name in fields && hasfield(typeof(layer), name)
+        child = getfield(layer, name)
+        child isa Union{AbstractLuxLayer, NamedTuple} && return child
+    end
+    return nothing
+end
+function _state_child_layer(layer::AbstractLuxWrapperLayer{field}, name) where {field}
+    name === field && return getfield(layer, field)
+    wrapped = getfield(layer, field)
+    if wrapped isa NamedTuple && hasfield(typeof(wrapped), name)
+        return getfield(wrapped, name)
+    end
+    if hasfield(typeof(layer), name)
+        child = getfield(layer, name)
+        child isa AbstractLuxLayer && return child
+    end
+    return nothing
+end
+
+_passthrough_state_layer(layer, st) = nothing
+function _passthrough_state_layer(
+        layer::AbstractLuxWrapperLayer{field}, ::NamedTuple{names}
+    ) where {field, names}
+    wrapped = getfield(layer, field)
+    wrapped isa AbstractLuxLayer || return nothing
+    any(name -> _state_child_layer(layer, name) !== nothing, names) && return nothing
+    return wrapped
+end
+
+function _prepare_fixed_state(layer, ::Type{T}, x::Tuple) where {T}
+    return map(v -> _prepare_fixed_state(layer, T, v), x)
+end
+function _prepare_fixed_state(layer, ::Type{T}, x::NamedTuple{names}) where {T, names}
+    passthrough = _passthrough_state_layer(layer, x)
+    passthrough === nothing || return _prepare_fixed_state(passthrough, T, x)
     values_in_testmode = map(names, values(x)) do name, value
         if name === :training && value isa Union{Bool, Val{true}, Val{false}}
             return Val(false)
         end
-        return _prepare_fixed_state(T, value)
+        if value isa Vector{<:AbstractFloat} && _fixed_state_vector_storage(layer, name)
+            return FixedStateVector{length(value), T}(Tuple(T.(value)))
+        end
+        child = _state_child_layer(layer, name)
+        return _prepare_fixed_state(child === nothing ? layer : child, T, value)
     end
     return NamedTuple{names}(values_in_testmode)
 end
-function _prepare_fixed_state(::Type{T}, x::Vector{<:AbstractFloat}) where {T}
-    return FixedStateVector{length(x), T}(Tuple(T.(x)))
+function _prepare_fixed_state(layer, ::Type{T}, x::Vector{<:AbstractFloat}) where {T}
+    return T.(x)
 end
-function _prepare_fixed_state(::Type{T}, x::AbstractArray{<:AbstractFloat}) where {T}
+function _prepare_fixed_state(layer, ::Type{T}, x::AbstractArray{<:AbstractFloat}) where {T}
     return convert(AbstractArray{T}, x)
 end
-_prepare_fixed_state(::Type, x) = x
+_prepare_fixed_state(layer, ::Type, x) = x
 
 _stateless_state(layer) = NamedTuple()
 _stateless_state(layers::NamedTuple) = map(_stateless_state, layers)
@@ -342,7 +386,7 @@ end
 function with_fixed_state(chain, rng, ::Type{T}) where {T}
     st = LuxCore.initialstates(rng, chain)
     isequal(st, _stateless_state(chain)) && return chain
-    return FixedStateLayer(chain, _prepare_fixed_state(T, st))
+    return FixedStateLayer(chain, _prepare_fixed_state(chain, T, st))
 end
 
 function symbolic_network(chain, name, n_in, nout, T, init, rng)

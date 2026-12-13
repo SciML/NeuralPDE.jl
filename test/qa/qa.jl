@@ -1,7 +1,7 @@
 using SciMLTesting, NeuralPDE, Test
 
 # Load every weak dependency so run_qa also scans NeuralPDE's package extensions.
-using AdvancedHMC, LogDensityProblems, MCMCChains
+using AdvancedHMC, Boltz, LogDensityProblems, MCMCChains
 
 # Kept in sync with the reexport `export` blocks in src/NeuralPDE.jl.
 const REEXPORTS = (
@@ -68,7 +68,7 @@ run_qa(
         all_explicit_imports_are_public = (;
             ignore = (
                 :AbstractTrainingStrategy, :BPINNstats, :check_no_integrator_callback,
-                :safe_expand, :safe_get_device,
+                :_fixed_state_vector_storage, :safe_expand, :safe_get_device,
                 :tovar,
             ),
         ),
