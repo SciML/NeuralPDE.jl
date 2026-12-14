@@ -206,6 +206,33 @@ end
     end
 end
 
+@testset "symbolic initialization preserves task-local RNG dispatch and state" begin
+    typed_init(rng::Random.TaskLocalRNG, m, n) = rand(rng, Float64, m, n)
+    layer = Dense(2, 1; use_bias = false, init_weight = typed_init)
+    d = PhysicsInformedNN(layer, GridTraining(0.5))
+    rng = Random.default_rng()
+    snapshot = copy(rng)
+    expected = vec(rand(copy(snapshot), Float64, 1, 2))
+
+    sys = symbolic_discretize(pde_system, d)
+    @test getdefault(only(pinn_metadata(sys).networks).θ) == expected
+    @test copy(rng) == snapshot
+
+    failing_layer = Dense(
+        2, 1; use_bias = false, init_weight = (r, m, n) -> begin
+            typed_init(r, m, n)
+            throw(ArgumentError("initialization failed"))
+        end
+    )
+    failing_disc = PhysicsInformedNN(failing_layer, GridTraining(0.5))
+    @test_throws ArgumentError symbolic_discretize(pde_system, failing_disc)
+    @test copy(rng) == snapshot
+
+    p = discretize(pde_system, d)
+    @test p.u0 == expected
+    @test copy(rng) != snapshot
+end
+
 struct LiveMatrixRNG <: AbstractRNG
     inner::Xoshiro
 end

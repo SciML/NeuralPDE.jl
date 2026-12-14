@@ -31,6 +31,15 @@ function SciMLBase.symbolic_discretize(
     # Preview the next initialization without consuming the caller's training stream.
     # Keep generators without a snapshot operation usable for symbolic lowering.
     rng = disc.rng
+    if rng isa Random.TaskLocalRNG
+        # Copying a TaskLocalRNG gives an Xoshiro, which changes initializer dispatch.
+        snapshot = copy(rng)
+        try
+            return _symbolic_discretize(pdesys, disc; checks)
+        finally
+            copy!(rng, snapshot)
+        end
+    end
     if applicable(copy, rng)
         rng = try
             copy(rng)

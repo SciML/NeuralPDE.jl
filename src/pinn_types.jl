@@ -268,8 +268,9 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
   `NamedTuple` or a `ComponentArray` (one network), or a vector of those (one per
   network). Defaults to `Lux.initialparameters` with `rng`.
 * `rng`: the random number generator used for parameter initialization and sampling.
-  `discretize` advances this generator directly. When `copy(rng)` provides an independent
-  snapshot, `symbolic_discretize` previews the next initialization without consuming it.
+  `discretize` advances this generator directly. `symbolic_discretize` previews the next
+  initialization with an independent copy when available. For `Random.TaskLocalRNG`, it
+  initializes with the original generator and restores its saved state.
   Generators without a copy method or that reject copying with `ArgumentError` are
   used directly in both calls.
 * `derivative`: the [`AbstractDerivativeLowering`](@ref) used for `Differential`
