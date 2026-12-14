@@ -415,23 +415,34 @@ end
         @test length(get_domain(local_sys)) > length(saved)
     end
 
-    # A declared collocation axis without a domain is reported, not synthesized, and the
-    # failed call leaves the caller's domain vector alone.
-    domains = [x ∈ Interval(0.0, 1.0)]
-    saved = copy(domains)
-    @named missing_axis = PDESystem(
-        [Dx(u(x, y)) ~ 3.0], [u(0.0, y) ~ 0.0], domains, [x, y], [u(x, y)]
+    # A declared collocation axis without a domain is reported, not synthesized — even when
+    # an integral binds the same symbol — and the failed call leaves the caller's domain
+    # vector alone.
+    I_y = Integral(y in DomainSets.ClosedInterval(0.0, 1.0))
+    sdisc = PhysicsInformedNN(
+        chain, StochasticTraining(10); init_params = init, rng = Xoshiro(12)
     )
-    for _ in 1:2
-        err = try
-            discretize(missing_axis, disc)
-            nothing
-        catch e
-            e
+    @testset "missing axis ($label, $strategy)" for (label, eqs) in [
+                ("plain equation", [Dx(u(x, y)) ~ 3.0]),
+                ("integral binds missing axis", [Dx(u(x, y)) ~ 3.0, I_y(u(x, 2y)) ~ 0.0]),
+            ],
+            (strategy, d) in [("GridTraining", disc), ("StochasticTraining", sdisc)]
+        domains = [x ∈ Interval(0.0, 1.0)]
+        saved = copy(domains)
+        @named missing_axis = PDESystem(
+            eqs, [u(0.0, y) ~ 0.0], domains, [x, y], [u(x, y)]
+        )
+        for _ in 1:2
+            err = try
+                discretize(missing_axis, d)
+                nothing
+            catch e
+                e
+            end
+            @test err isa ErrorException
+            @test occursin("Could not find domain for variable y", sprint(showerror, err))
+            @test isequal(domains, saved)
+            @test isequal(get_domain(missing_axis), saved)
         end
-        @test err isa ErrorException
-        @test occursin("Could not find domain for variable y", sprint(showerror, err))
-        @test isequal(domains, saved)
-        @test isequal(get_domain(missing_axis), saved)
     end
 end
