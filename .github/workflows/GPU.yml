@@ -26,6 +26,10 @@ jobs:
     runs-on: [self-hosted, gpu-v100]
     timeout-minutes: 360
     if: github.event_name == 'push' || !github.event.pull_request.draft
+    env:
+      # The V100 is compute_70. Reactant's CUDA 12.9 build supports it and its CUDA 13
+      # build, the default for a CUDA 13 driver, does not.
+      REACTANT_GPU_VERSION: "12.9"
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
