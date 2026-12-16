@@ -45,7 +45,9 @@ Fokker-Planck equation over the spatial interval from `x_0` to `x_end`.
 - `σ_var_bc`: Width of the Gaussian approximation to the initial condition.
 - `λ_ic`, `λ_norm`: Initial-condition and normalization loss weights.
 - `distrib`: Initial probability distribution. For scalar problems the density is
-  matched at `u0` and across the spatial grid at the initial time.
+  matched at `u0` and across the spatial grid at the initial time. Grid points where
+  the density is not finite, such as the endpoints of `Beta(0.5, 0.5)` on `[0, 1]`,
+  are left out of the profile term; the value at `u0` is always constrained.
 - `strategy`: Optional training strategy.
 - `autodiff`: Whether to use automatic differentiation for temporal derivatives.
 - `batch`: Whether to batch training points.
@@ -265,9 +267,13 @@ end
 
 # A value at u0 and unit mass do not determine the initial density. Keep the point
 # constraint for peaks between grid nodes and fit the profile in a single batch.
+# Endpoint singularities give an infinite target, so only finite samples enter.
 function _sdepinn_initial_loss(distrib, xs, t₀)
-    points = permutedims(hcat(xs, fill(t₀, length(xs))))
-    target = Distributions.pdf.(Ref(distrib), xs)
+    density = Distributions.pdf.(Ref(distrib), xs)
+    finite = isfinite.(density)
+    any(finite) || return nothing
+    points = permutedims(hcat(xs[finite], fill(t₀, count(finite))))
+    target = density[finite]
     return (phi, θ) -> mean(abs2, vec(phi(points, θ)) .- target)
 end
 
@@ -381,7 +387,7 @@ function SciMLBase.__solve(
         return loss
     end
 
-    initial_loss = if u0 isa Number
+    initial_loss = if u0 isa Number && !iszero(λ_ic)
         _sdepinn_initial_loss(distrib, x_0:dx:x_end, t₀)
     end
     function combined_additional(phi, θ, _)
