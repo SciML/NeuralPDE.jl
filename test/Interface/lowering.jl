@@ -216,6 +216,18 @@ end
     @test getp(sprob, smd.blocks[1].xs)(sprob) == X0
 end
 
+@testset "BayesianPINN preserves the task-local sampling stream" begin
+    Random.seed!(100)
+    rng = Random.default_rng()
+    reference = copy(rng)
+    bayes_disc = BayesianPINN(chain, GridTraining(0.1))
+    @test rand(copy(rng), UInt64) == rand(copy(reference), UInt64)
+    expected_params = Lux.initialparameters(reference, chain)
+    bayes_prob = discretize(pde_system, bayes_disc)
+    @test bayes_prob.u0 == Vector(ComponentArray(expected_params))
+    @test rand(copy(rng), UInt64) == rand(copy(reference), UInt64)
+end
+
 @testset "unseeded discretizations draw distinct weights and points" begin
     d1 = PhysicsInformedNN(chain, StochasticTraining(50; bcs_points = 20))
     d2 = PhysicsInformedNN(chain, StochasticTraining(50; bcs_points = 20))

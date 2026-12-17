@@ -199,6 +199,9 @@ the supplied coordinates, with Gaussian noise specified by `l2std`.
 
 Other keyword arguments match [`PhysicsInformedNN`](@ref). Bayesian sampling requires
 `boundary_policy = :penalty`, which models boundary residuals with Gaussian likelihoods.
+When constructed from a chain and strategy, the discretization uses `rng` directly
+for network initialization and collocation. By default these draws advance the
+task-local stream used by AdvancedHMC.
 
 !!! note
 
@@ -222,7 +225,7 @@ end
 
 function BayesianPINN(args...; dataset = nothing, kwargs...)
     dataset === nothing && (dataset = (nothing, nothing))
-    return BayesianPINN(PhysicsInformedNN(args...; kwargs...), dataset)
+    return BayesianPINN(_physics_informed_nn(false, args...; kwargs...), dataset)
 end
 
 PDEBase.get_time(::BayesianPINN) = nothing

@@ -333,8 +333,12 @@ sol = solve(prob, Adam(0.01); maxiters = 1000)
     eval_points::Int
 end
 
-function PhysicsInformedNN(
-        chain, strategy::AbstractTrainingStrategy; init_params = nothing,
+function PhysicsInformedNN(chain, strategy::AbstractTrainingStrategy; kwargs...)
+    return _physics_informed_nn(true, chain, strategy; kwargs...)
+end
+
+function _physics_informed_nn(
+        own_rng::Bool, chain, strategy::AbstractTrainingStrategy; init_params = nothing,
         rng::AbstractRNG = Random.default_rng(), derivative = FiniteDifferenceDerivative(),
         param_estim::Bool = false, additional_loss = nothing,
         boundary_policy::Symbol = :penalty, integral_alg = nothing, eval_points::Int = 100
@@ -346,7 +350,7 @@ function PhysicsInformedNN(
     )
     _check_integral_alg(integral_alg)
     chain = chain isa AbstractArray ? map(_to_lux, chain) : _to_lux(chain)
-    init_rng = _owned_rng(rng)
+    init_rng = own_rng ? _owned_rng(rng) : nothing
     sampling_rng = init_rng === nothing ? rng : _owned_rng(rng)
     return PhysicsInformedNN(
         chain, strategy, init_params, sampling_rng, init_rng, ReentrantLock(), derivative,
