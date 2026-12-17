@@ -262,6 +262,40 @@ function generate_ltd(chain::AbstractLuxLayer, ::Nothing)
     return θ, chain, st
 end
 
+"""
+Construct an AdvancedHMC kernel from a public sampler specification
+(`HMC`, `NUTS`, `HMCDA` or `HMCSampler`) and an integrator, using only
+public AdvancedHMC trajectory and kernel constructors.
+"""
+function ahmc_kernel(spl::NUTS, integrator)
+    return HMCKernel(
+        Trajectory{MultinomialTS}(
+            integrator, GeneralisedNoUTurn(spl.max_depth, spl.Δ_max)
+        )
+    )
+end
+
+function ahmc_kernel(spl::HMC, integrator)
+    return HMCKernel(Trajectory{EndPointTS}(integrator, FixedNSteps(spl.n_leapfrog)))
+end
+
+function ahmc_kernel(spl::HMCDA, integrator)
+    return HMCKernel(
+        Trajectory{EndPointTS}(integrator, FixedIntegrationTime(spl.λ))
+    )
+end
+
+ahmc_kernel(spl::HMCSampler, integrator) = spl.κ
+
+function ahmc_kernel(spl, integrator)
+    throw(
+        ArgumentError(
+            "unsupported AdvancedHMC kernel specification $(typeof(spl)); " *
+                "use `HMC`, `NUTS`, `HMCDA` or `HMCSampler`"
+        )
+    )
+end
+
 function kernelchoice(Kernel, MCMCkwargs)
     return if Kernel == HMCDA
         Kernel(MCMCkwargs[:δ], MCMCkwargs[:λ])
@@ -524,7 +558,7 @@ function NeuralPDE.ahmc_bayesian_pinn_ode(
             )
 
             MCMC_alg = kernelchoice(Kernel, MCMCkwargs)
-            Kernel = AdvancedHMC.make_kernel(MCMC_alg, integrator)
+            Kernel = ahmc_kernel(MCMC_alg, integrator)
             samples,
                 stats = sample(
                 hamiltonian, Kernel, initial_θ, draw_samples, adaptor;
@@ -547,7 +581,7 @@ function NeuralPDE.ahmc_bayesian_pinn_ode(
         )
 
         MCMC_alg = kernelchoice(Kernel, MCMCkwargs)
-        Kernel = AdvancedHMC.make_kernel(MCMC_alg, integrator)
+        Kernel = ahmc_kernel(MCMC_alg, integrator)
         samples,
             stats = sample(
             hamiltonian, Kernel, initial_θ, draw_samples,
