@@ -142,8 +142,30 @@ end
     end
 
     mixture = MixtureModel([Normal(0.0, 0.1), Normal(1.0, 0.1)])
-    for (distrib, lo, hi) in ((prior, 9.0, 10.0), (prior, -10.0, -9.0), (mixture, 0.9, 1.1))
-        @testset "$lo to $hi" begin
+    affine_normal = Distributions.AffineDistribution(0.0, 1.0, Normal())
+    affine_exp = Distributions.AffineDistribution(1.0, 2.0, Exponential(1.0))
+
+    conditioned_affine = NeuralPDE._sdepinn_condition_initial_distribution(
+        affine_normal, 9.0, 10.0
+    )
+    for p in (0.01, 0.25, 0.5, 0.75, 0.99)
+        @test quantile(conditioned_affine, p) ≈ quantile(upper, p)
+        @test cdf(conditioned_affine, quantile(conditioned_affine, p)) ≈ p
+    end
+    for p in (1.0e-8, 1 - 1.0e-8)
+        @test quantile(conditioned_affine, p) ≈ quantile(upper, p)
+        @test cdf(conditioned_affine, quantile(conditioned_affine, p)) ≈ p rtol = 1.0e-5
+    end
+    @test cquantile(conditioned_affine, 1.0e-8) ≈ quantile(upper, 1 - 1.0e-8)
+
+    for (distrib, lo, hi) in (
+            (prior, 9.0, 10.0),
+            (prior, -10.0, -9.0),
+            (affine_normal, 9.0, 10.0),
+            (affine_exp, 80.0, 82.0),
+            (mixture, 0.9, 1.1),
+        )
+        @testset "$(typeof(distrib).name.name) $lo to $hi" begin
             conditioned = NeuralPDE._sdepinn_condition_initial_distribution(distrib, lo, hi)
             rule = NeuralPDE.resolve_norm_loss_alg(nothing, lo, hi, conditioned)
             mass = NeuralPDE.normalization_mass((x, d) -> pdf(d, x), lo, hi, conditioned, rule)

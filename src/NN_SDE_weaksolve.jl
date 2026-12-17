@@ -242,17 +242,44 @@ function Distributions.ccdf(d::_SDEConditionedDensity, x::Real)
     return clamp(_sdepinn_enclosed_mass(d.prior, x, d.hi) / d.mass, 0, 1)
 end
 
-function Distributions.quantile(d::_SDEConditionedDensity, p::Real)
-    iszero(p) && return minimum(d)
-    isone(p) && return maximum(d)
-    q = (1 - p) * Distributions.cdf(d.prior, d.lo) + p * Distributions.cdf(d.prior, d.hi)
-    x = if q > 0.5
-        s = (1 - p) * Distributions.ccdf(d.prior, d.lo) + p * Distributions.ccdf(d.prior, d.hi)
-        Distributions.cquantile(d.prior, s)
-    else
-        Distributions.quantile(d.prior, q)
+function _sdepinn_invert_conditioned_cdf(
+        d::_SDEConditionedDensity, p::Real; complementary::Bool = false
+    )
+    lo = float(minimum(d))
+    hi = float(maximum(d))
+    isnan(p) && return oftype(lo, NaN)
+    0 <= p <= 1 || throw(DomainError(p, "probability must be in [0, 1]"))
+    if complementary ? isone(p) : iszero(p)
+        return lo
+    elseif complementary ? iszero(p) : isone(p)
+        return hi
     end
-    return clamp(x, minimum(d), maximum(d))
+    lo < hi || return lo
+    use_ccdf = complementary ? (p <= 0.5) : (p > 0.5)
+    threshold = use_ccdf ? (complementary ? p : 1 - p) : (complementary ? 1 - p : p)
+    while true
+        x = lo / 2 + hi / 2
+        lo < x < hi || return hi
+        below = if use_ccdf
+            Distributions.ccdf(d, x) > threshold
+        else
+            Distributions.cdf(d, x) < threshold
+        end
+        if below
+            lo = x
+        else
+            hi = x
+        end
+    end
+    return
+end
+
+function Distributions.quantile(d::_SDEConditionedDensity, p::Real)
+    return _sdepinn_invert_conditioned_cdf(d, p)
+end
+
+function Distributions.cquantile(d::_SDEConditionedDensity, s::Real)
+    return _sdepinn_invert_conditioned_cdf(d, s; complementary = true)
 end
 
 Distributions.pdf(d::_SDEConditionedDensity, x::Num) = Distributions.pdf(d, unwrap(x))
