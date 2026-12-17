@@ -406,7 +406,8 @@ pass (which would scalarize them) is involved. All keyword arguments are forward
 differentiation backend (default [`default_adtype`](@ref)) and `weights` scalarizes the costs with
 a weighted sum. Parameters of the `PDESystem` without a value in
 `pdesys.initial_conditions` must be given through `p`, a collection of `parameter =>
-value` pairs.
+value` pairs. Floating-point parameter values are converted to the element type of the
+network parameters, so that the loss is computed in one precision.
 """
 function SciMLBase.discretize(
         pdesys::PDESystem, disc::PhysicsInformedNN; adtype = nothing, p = (),
@@ -419,7 +420,7 @@ function SciMLBase.discretize(
     PDEBase.add_metadata!(md, csys)
     op = operating_point(md, disc.rng)
     for (k, val) in p
-        op[k] = val
+        op[k] = _network_precision(_param_eltype(disc), val)
     end
     return OptimizationProblem(csys, op; adtype, u0_eltype = _param_eltype(disc), kwargs...)
 end
@@ -451,11 +452,16 @@ function operating_point(md::PINNMetadata, rng)
         b.w === nothing || (op[b.w] = W)
     end
     ics = initial_conditions(md.pdesys)
+    T = _param_eltype(md.disc)
     for p in md.ps
-        haskey(ics, p) && (op[p] = ics[p])
+        haskey(ics, p) && (op[p] = _network_precision(T, Symbolics.value(ics[p])))
     end
     return op
 end
+
+_network_precision(T, x) = x
+_network_precision(::Type{T}, x::AbstractFloat) where {T} = T(x)
+_network_precision(::Type{T}, x::AbstractArray{<:AbstractFloat}) where {T} = T.(x)
 
 """
     resample!(p, md::PINNMetadata; rng = md.disc.rng)
