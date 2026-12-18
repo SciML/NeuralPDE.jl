@@ -221,6 +221,17 @@ end
         nprob = discretize(pde_system, PhysicsInformedNN(chain, GridTraining(0.1); init_params = init))
         @test nprob.u0 == collect(ps)
     end
+    # Fields in another order than the network's
+    nt = Lux.initialparameters(Xoshiro(0), chain)
+    flip(l) = (; bias = l.bias, weight = l.weight)
+    reordered = (; layer_2 = flip(nt.layer_2), layer_1 = flip(nt.layer_1))
+    for init in (reordered, ComponentArrays.ComponentArray(reordered), [reordered])
+        nprob = discretize(pde_system, PhysicsInformedNN(chain, GridTraining(0.1); init_params = init))
+        @test nprob.u0 == collect(ps)
+    end
+    @test_throws "has the fields" discretize(
+        pde_system, PhysicsInformedNN(chain, GridTraining(0.1); init_params = (; nt.layer_1))
+    )
 end
 
 optimization_reactant_loaded = try
