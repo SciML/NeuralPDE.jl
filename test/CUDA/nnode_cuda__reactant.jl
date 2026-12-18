@@ -1,5 +1,6 @@
-using LuxCUDA
+using LuxCUDA, CUDA
 include(joinpath(@__DIR__, "..", "helpers", "nnode_reactant_fixtures.jl"))
+using MLDataDevices: CUDADevice
 using Optimisers: Adam
 
 # T11b: the legacy GPU path (no adtype). On master 3887ece8 it reaches 2.13e-3 with this network, seed and K
@@ -8,9 +9,11 @@ const K_T11B = 500
 const ATOL_T11B = 5.0e-3
 
 @testset "T11b: legacy CUDA path accuracy" begin
-    gdev = gpu_device()
+    @test CUDA.functional()
     chain = nr_chain(2)
-    alg = NNODE(chain, Adam(0.01), gdev(nr_params(chain)); strategy = GridTraining(NR_DX), ode_batch_eval = true)
+    ps = CUDADevice()(nr_params(chain))
+    @test getdata(ps) isa CUDA.CuArray
+    alg = NNODE(chain, Adam(0.01), ps; strategy = GridTraining(NR_DX), ode_batch_eval = true)
     sol = solve(ODEProblem(nr_fVb, NR_u0V, NR_TSPAN, NR_pV), alg; maxiters = K_T11B, verbose = false)
     @test maximum(t -> maximum(abs, Array(sol(t)) .- nr_uV(t)), NR_EVAL) ≤ ATOL_T11B
 end
