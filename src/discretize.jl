@@ -176,14 +176,49 @@ flat_params(x::AbstractVector{<:Number}) = collect(x)
 flat_params(x::NamedTuple) = collect(ComponentArray(x))
 
 """
-    flat_init_params(init)
+    flat_params(chain, x)
+
+Flatten the parameters `x` of `chain` in the order `chain` reads them back. A flat vector is
+taken as it is. The fields of a Lux parameter `NamedTuple` or a `ComponentArray` are put in
+the order of `LuxCore.initialparameters(rng, chain)` first, since the trained network is
+rebuilt from that order.
+"""
+flat_params(chain, x::AbstractVector{<:Number}) = collect(x)
+function flat_params(chain, x::ComponentArray)
+    return isempty(propertynames(x)) ? collect(x) : flat_params(chain, NamedTuple(x))
+end
+function flat_params(chain, x::NamedTuple)
+    template = LuxCore.initialparameters(Random.Xoshiro(0), chain)
+    return flat_params(lux_order(template, x, ()))
+end
+
+lux_order(template, x, path) = x
+function lux_order(template::NamedTuple, x::NamedTuple, path)
+    issetequal(keys(template), keys(x)) || throw(
+        ArgumentError(
+            "`init_params$(join(map(k -> ".$k", path)))` has the fields $(keys(x)), but \
+            the network has $(keys(template))."
+        )
+    )
+    return NamedTuple{keys(template)}(
+        map(k -> lux_order(template[k], x[k], (path..., k)), keys(template))
+    )
+end
+
+"""
+    flat_init_params(chains, init)
 
 Normalize the `init_params` of a [`PhysicsInformedNN`](@ref) to a vector with one flat
-parameter vector per network: a flat vector, a Lux parameter `NamedTuple` or a
+parameter vector per network in `chains`: a flat vector, a Lux parameter `NamedTuple` or a
 `ComponentArray` describes a single network, and a vector of those one network each.
 """
-flat_init_params(x::Union{AbstractVector{<:Number}, NamedTuple}) = [flat_params(x)]
-flat_init_params(x::AbstractVector) = map(flat_params, x)
+function flat_init_params(chains, x::Union{AbstractVector{<:Number}, NamedTuple})
+    return [flat_params(first(chains), x)]
+end
+function flat_init_params(chains, x::AbstractVector)
+    length(x) == length(chains) || return map(flat_params, x)
+    return map(flat_params, chains, x)
+end
 
 function _pdesys_params(pdesys)
     ps = get_ps(pdesys)
@@ -217,8 +252,9 @@ function build_networks(disc::PhysicsInformedNN, v, pdesys, T)
         )
     )
     shared = !(disc.chain isa AbstractArray) && ndv > 1
-    init = disc.init_params === nothing ? nothing : flat_init_params(disc.init_params)
     nnets = shared ? 1 : ndv
+    init = disc.init_params === nothing ? nothing :
+        flat_init_params(chains[1:nnets], disc.init_params)
     init === nothing || length(init) == nnets || throw(
         ArgumentError("`init_params` must have one entry per network, got $(length(init)).")
     )
