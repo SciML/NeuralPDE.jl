@@ -444,6 +444,10 @@ a weighted sum. Parameters of the `PDESystem` without a value in
 `pdesys.initial_conditions` must be given through `p`, a collection of `parameter =>
 value` pairs. Floating-point parameter values are converted to the element type of the
 network parameters, so that the loss is computed in one precision.
+
+`solve(prob, alg; resampling = false)` opts out of automatic collocation refresh for a
+training strategy and optimizer that support it. With the default, any user callback runs
+before the refresh and can stop the solve as usual.
 """
 function SciMLBase.discretize(
         pdesys::PDESystem, disc::PhysicsInformedNN; adtype = nothing, p = (),
@@ -459,6 +463,53 @@ function SciMLBase.discretize(
         op[k] = _network_precision(_param_eltype(disc), val)
     end
     return OptimizationProblem(csys, op; adtype, u0_eltype = _param_eltype(disc), kwargs...)
+end
+
+const PINNOptimizationProblem = OptimizationProblem{
+    I, F, U, P, LB, UB, IntFlags, LC, UC, S, PT,
+} where {I, F, U, P, LB, UB, IntFlags, LC, UC, S, PT <: PINNMetadata}
+
+# The wrapper also carries the opt-out through composite optimizers that call solve again.
+struct PINNSamplingCallback{C, M, P}
+    callback::C
+    metadata::M
+    parameters::P
+end
+
+function (cb::PINNSamplingCallback)(state, loss...)
+    halt = cb.callback(state, loss...)
+    if halt === false && cb.metadata !== nothing
+        p = hasproperty(state, :p) ? state.p : nothing
+        resample!(something(p, cb.parameters), cb.metadata)
+    end
+    return halt
+end
+
+function _pinn_sampling_callback(prob, alg, p, resampling, callback)
+    md = SciMLBase.problem_type(prob)
+    if md.metadata[] === nothing || !resamples(md.disc.strategy) ||
+            !SciMLBase.allowscallback(alg) || callback isa PINNSamplingCallback
+        return callback
+    end
+    return PINNSamplingCallback(callback, resampling ? md : nothing, p)
+end
+
+function SciMLBase.solve(
+        prob::PINNOptimizationProblem, args...; p = nothing, resampling::Bool = true,
+        callback = get(prob.kwargs, :callback, Optimization.DEFAULT_CALLBACK), kwargs...
+    )
+    alg = isempty(args) || first(args) === nothing ?
+        get(kwargs, :alg, get(prob.kwargs, :alg, nothing)) : first(args)
+    callback = _pinn_sampling_callback(prob, alg, something(p, prob.p), resampling, callback)
+    return invoke(SciMLBase.solve, Tuple{OptimizationProblem, Vararg{Any}}, prob, args...; p, callback, kwargs...)
+end
+
+function SciMLBase.init(
+        prob::PINNOptimizationProblem, alg; resampling::Bool = true,
+        callback = get(prob.kwargs, :callback, Optimization.DEFAULT_CALLBACK), kwargs...
+    )
+    callback = _pinn_sampling_callback(prob, alg, prob.p, resampling, callback)
+    return invoke(SciMLBase.init, Tuple{OptimizationProblem, Any}, prob, alg; callback, kwargs...)
 end
 
 function default_adtype(md::PINNMetadata)
@@ -504,13 +555,14 @@ _network_precision(::Type{T}, x::AbstractArray{<:AbstractFloat}) where {T} = T.(
 
 Draw new collocation points for every residual block whose training strategy resamples
 (`StochasticTraining` and `QuasiRandomTraining` with `resampling = true`) and store
-them in the parameter object `p` of the compiled problem. Use it in a `solve` callback to
-recover stochastic training:
+them in the parameter object `p` of the compiled problem. `solve` refreshes these points
+between iterations for optimizers that support callbacks. For a custom refresh schedule,
+turn off the automatic refresh and call `resample!` in your own callback:
 
 ```julia
 md = pinn_metadata(prob)
-cb = (state, loss) -> (resample!(state.p, md); false)
-solve(prob, Adam(); callback = cb, maxiters = 1000)
+cb = (state, loss) -> (state.iter % 25 == 0 && resample!(state.p, md); false)
+solve(prob, Adam(); resampling = false, callback = cb, maxiters = 1000)
 ```
 """
 function resample!(p, md::PINNMetadata; rng = md.disc.rng)

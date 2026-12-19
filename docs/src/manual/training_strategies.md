@@ -11,13 +11,21 @@ reduced into a cost:
   - `GridTraining`: tensor-product grid, mean of the squared residuals. Interior points of
     the PDEs exclude the coordinate values pinned by the boundary conditions.
   - `StochasticTraining`: uniformly distributed random points, mean of the squared
-    residuals. Call [`resample!`](@ref) from a `solve` callback to draw new points during
-    training.
+    residuals. Points refresh during training.
   - `QuasiRandomTraining`: quasi-Monte Carlo points, mean of the squared residuals;
-    [`resample!`](@ref) redraws when `resampling = true`.
+    points refresh during training when the strategy has `resampling = true` (the default).
   - `QuadratureTraining`: tensor-product Gauss–Legendre nodes (`quadrature_alg =
     GaussLegendre(n = ...)`), quadrature of the squared residual normalized by the domain
     measure.
+
+For `PhysicsInformedNN`, `solve(prob, optimizer)` refreshes points between iterations for
+strategies that support resampling when the optimizer supports callbacks. It runs any user
+callback before refreshing the points for the next iteration. Pass
+`resampling = false` to `solve` to keep one batch, for example when using a quasi-Newton
+method that retains curvature information across iterations. The option also applies to
+`init(prob, optimizer)` for incremental solves. It lets you call
+[`resample!`](@ref) from your own callback on a custom schedule. Grid and quadrature rules
+use fixed points.
 
 ## Recommendations
 

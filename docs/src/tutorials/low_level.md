@@ -78,7 +78,7 @@ more than the PDE residual, for instance, is
 
 ```@example low_level
 prob = discretize(pde_system, discretization; weights = [1.0, 10.0, 10.0, 10.0, 10.0])
-sol = solve(prob, BFGS(linesearch = BackTracking()); maxiters = 3000)
+sol = solve(prob, BFGS(linesearch = BackTracking()); maxiters = 3000, resampling = false)
 sol.original_sol.objective
 ```
 

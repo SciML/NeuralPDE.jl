@@ -104,7 +104,7 @@ prob = discretize(pdesystem, discretization)
 
 res = solve(prob, Adam(0.01); maxiters = 2000)
 prob = remake(prob; u0 = res.original_sol.u)
-sol = solve(prob, LBFGS(linesearch = BackTracking()); maxiters = 200)
+sol = solve(prob, LBFGS(linesearch = BackTracking()); maxiters = 200, resampling = false)
 ```
 
 And some analysis:

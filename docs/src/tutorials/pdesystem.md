@@ -57,7 +57,7 @@ discretization = PhysicsInformedNN(chain, QuasiRandomTraining(400; bcs_points = 
 prob = discretize(pde_system, discretization)
 
 # Optimizer
-sol = solve(prob, LBFGS(linesearch = BackTracking()); maxiters = 1000)
+sol = solve(prob, LBFGS(linesearch = BackTracking()); maxiters = 1000, resampling = false)
 
 xs, ys = sol[x], sol[y]
 u_predict = sol[u(x, y)]
@@ -137,7 +137,7 @@ points per independent variable, 100 by default), the same way `sol[u(x, y)]` in
 MethodOfLines.jl solution.
 
 ```@example poisson
-sol = solve(prob, LBFGS(linesearch = BackTracking()); maxiters = 1000)
+sol = solve(prob, LBFGS(linesearch = BackTracking()); maxiters = 1000, resampling = false)
 sol.original_sol.objective
 ```
 
@@ -197,6 +197,7 @@ The trained parameters can be wrapped back into the solution interface with `rem
 and a zero-iteration solve, or evaluated directly through the network:
 
 ```@example poisson
-sol_reactant = solve(remake(prob; u0 = Array(θ)), LBFGS(linesearch = BackTracking()); maxiters = 200)
+sol_reactant = solve(remake(prob; u0 = Array(θ)), LBFGS(linesearch = BackTracking());
+    maxiters = 200, resampling = false)
 maximum(abs, sol_reactant[u(x, y)] .- u_real)
 ```
