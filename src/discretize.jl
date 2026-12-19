@@ -564,11 +564,6 @@ function SciMLBase.solve(prob::PINNOptimizationProblem, args...; resampling::Boo
     return invoke(SciMLBase.solve, Tuple{OptimizationProblem, Vararg{Any}}, prob, args...; options...)
 end
 
-function SciMLBase.init(prob::PINNOptimizationProblem, alg; resampling::Bool = true, kwargs...)
-    options = _pinn_sampling_options(prob, alg, resampling, kwargs)
-    return invoke(SciMLBase.init, Tuple{OptimizationProblem, Any}, prob, alg; options...)
-end
-
 function default_adtype(md::PINNMetadata)
     any(b -> !isempty(b.extra_params), md.blocks) && return AutoZygote()
     return default_adtype()

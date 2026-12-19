@@ -25,9 +25,10 @@ state. When Optimisers returns the best iterate, its batch is restored before Op
 computes the final gradient and calls the callback again.
 
 Quasi-Newton, interior-point, and other optimizers use one batch by default. Grid and
-quadrature rules also use fixed points. Pass `resampling = false` to `solve` or `init` to
-keep one batch with Optimisers.jl rules. For a custom schedule, use the same option and
-call [`resample!`](@ref) from your own callback with the active parameters.
+quadrature rules also use fixed points. Standalone `init` keeps a fixed batch. Pass
+`resampling = false` to `solve` to keep one batch with Optimisers.jl rules. For a custom
+schedule, use the same option and call [`resample!`](@ref) from your callback with the
+active parameters.
 
 ## Recommendations
 

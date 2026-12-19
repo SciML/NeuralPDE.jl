@@ -87,15 +87,6 @@ end
     @test calls[] == 1
     @test get_points(stored)(stored) == initial
 
-    incremental = problem(StochasticTraining(8))
-    points = get_points(incremental)
-    initial = copy(points(incremental))
-    frozen = init(incremental, Adam(0.01); resampling = false, maxiters = 2, save_best = false)
-    solve!(frozen)
-    @test points(incremental) == initial
-    solve!(init(incremental, Adam(0.01); maxiters = 2, save_best = false))
-    @test points(incremental) != initial
-
     @testset "Callback-free optimizer" for strategy in (GridTraining(0.25), StochasticTraining(8))
         prob = problem(strategy)
         points = get_points(prob)
@@ -117,7 +108,7 @@ end
         @test points(prob) == before
     end
 
-    @testset "Adam best-iterate replay" for cached in (false, true)
+    @testset "Adam best-iterate replay" begin
         prob = problem(StochasticTraining(8))
         points = get_points(prob)
         batches = Matrix{Float64}[]
@@ -132,12 +123,7 @@ end
             push!(iterations, state.iter)
             return false
         end
-        opt = Adam(0.01)
-        sol = if cached
-            solve!(init(prob, opt; maxiters = 2, callback = record_replay))
-        else
-            solve(prob, opt; maxiters = 2, callback = record_replay, wrap = Val(false))
-        end
+        sol = solve(prob, Adam(0.01); maxiters = 2, callback = record_replay, wrap = Val(false))
         @test iterations == [1, 2, 2]
         @test batches[2] != batches[1]
         @test batches[end] == batches[1]
@@ -145,19 +131,27 @@ end
         @test sol.objective ≈ objective(sol.u, points(prob)) atol = 1.0e-9
     end
 
-    @testset "Restore winning batch before replay differentiation" for cached in (false, true)
-        @named nonlinear = PDESystem(
-            Differential(x)(u(x)) + sqrt(u(x)) ~ 1.5, [u(0.0) ~ 0.0],
-            [x ∈ Interval(0.0, 1.0)], [x], [u(x)]
-        )
+    @named nonlinear = PDESystem(
+        Differential(x)(u(x)) + sqrt(u(x)) ~ 1.5, [u(0.0) ~ 0.0],
+        [x ∈ Interval(0.0, 1.0)], [x], [u(x)]
+    )
+    function nonlinear_problem(seed)
         disc = PhysicsInformedNN(
             Chain(Dense(1, 1)), StochasticTraining(8);
             init_params = [1.0, 0.01], rng = Xoshiro(1)
         )
         prob = discretize(nonlinear, disc; adtype = AutoForwardDiff())
-        seed!(pinn_metadata(prob).disc.rng, 261)
+        seed!(pinn_metadata(prob).disc.rng, seed)
         resample!(prob)
+        return prob
+    end
+    nonlinear_loss(w, b, X) = mean(abs2, w .+ sqrt.(w .* X .+ b) .- 1.5) + abs2(b)
+
+    @testset "Restore winning batch before replay differentiation" for replace in (false, true)
+        prob = nonlinear_problem(261)
         points = get_points(prob)
+        initial = copy(points(prob))
+        p = replace ? deepcopy(prob.p) : prob.p
         batches = Matrix{Float64}[]
         iterations = Int[]
         record_batches = function (state, loss)
@@ -166,17 +160,18 @@ end
             return false
         end
         opt = Adam(0.05)
-        sol = if cached
-            solve!(init(prob, opt; maxiters = 3, callback = record_batches))
+        sol = if replace
+            solve(prob, opt; p, maxiters = 3, callback = record_batches, wrap = Val(false))
         else
             solve(prob, opt; maxiters = 3, callback = record_batches, wrap = Val(false))
         end
         @test iterations == [1, 2, 3, 3]
         @test batches[2] != batches[3]
-        @test points(prob) == batches[end] == batches[2]
+        @test points(p) == batches[end] == batches[2]
+        @test points(prob) == (replace ? initial : batches[2])
         w, b = sol.u
         @test minimum(w .* batches[3] .+ b) < 0
-        @test sol.objective ≈ mean(abs2, w .+ sqrt.(w .* batches[2] .+ b) .- 1.5) + abs2(b)
+        @test sol.objective ≈ nonlinear_loss(w, b, points(p))
     end
 
     @testset "Cache reinitialization" begin
@@ -195,17 +190,29 @@ end
         @test SciMLBase.successful_retcode(sol)
         @test points(active) == active_before
         @test points(prob) == before
+    end
 
-        seen = Matrix{Float64}[]
-        callback = (state, loss) -> (push!(seen, copy(points(state.p))); false)
-        cache = init(prob, Adam(0.01); maxiters = 2, callback, save_best = false)
+    @testset "Fixed-batch Adam replay after cache reinitialization" begin
+        prob = nonlinear_problem(12)
+        points = get_points(prob)
+        before = copy(points(prob))
+        active = deepcopy(prob.p)
+        opt = Adam(0.05)
+        iterations = Int[]
+        record_reinitialized = function (state, loss)
+            push!(iterations, state.iter)
+            @test points(state.p) == before
+            @test loss ≈ nonlinear_loss(state.u..., before)
+            return false
+        end
+        cache = init(prob, opt; maxiters = 4, callback = record_reinitialized)
         reinit!(cache; p = active)
-        solve!(cache)
-        @test length(seen) == 2
-        @test seen[1] == active_before
-        @test seen[2] != active_before
-        @test points(active) == seen[2]
-        @test points(prob) == before
+        sol = solve!(cache)
+        expected = solve!(init(nonlinear_problem(12), opt; maxiters = 4))
+        @test iterations == [1, 2, 3, 4, 4]
+        @test points(active) == points(prob) == before
+        @test sol.u ≈ expected.u
+        @test sol.objective ≈ nonlinear_loss(sol.u..., before)
     end
 
     @testset "Adam replay gradient after cache reinitialization" begin
@@ -226,7 +233,6 @@ end
         reinit!(cache; p = active)
         solve!(cache)
         @test calls == [1, 2, 2]
-        @test points(active) != before
-        @test points(prob) == before
+        @test points(active) == points(prob) == before
     end
 end
