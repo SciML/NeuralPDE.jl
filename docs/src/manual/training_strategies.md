@@ -19,13 +19,15 @@ reduced into a cost:
     measure.
 
 For `PhysicsInformedNN`, `solve(prob, optimizer)` refreshes points between iterations for
-strategies that support resampling when the optimizer supports callbacks. It runs any user
-callback before refreshing the points for the next iteration. Pass
-`resampling = false` to `solve` to keep one batch, for example when using a quasi-Newton
-method that retains curvature information across iterations. The option also applies to
-`init(prob, optimizer)` for incremental solves. It lets you call
-[`resample!`](@ref) from your own callback on a custom schedule. Grid and quadrature rules
-use fixed points.
+resampling strategies with Optimisers.jl rules such as Adam. The user callback runs before
+the refresh and can stop the solve. The refresh uses the active batch from the callback
+state. When Optimisers returns the best iterate, its batch and gradient are restored
+before the final callback.
+
+Quasi-Newton, interior-point, and other optimizers use one batch by default. Grid and
+quadrature rules also use fixed points. Pass `resampling = false` to `solve` or `init` to
+keep one batch with Optimisers.jl rules. For a custom schedule, use the same option and
+call [`resample!`](@ref) from your own callback with the active parameters.
 
 ## Recommendations
 

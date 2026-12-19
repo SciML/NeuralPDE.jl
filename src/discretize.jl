@@ -445,9 +445,9 @@ a weighted sum. Parameters of the `PDESystem` without a value in
 value` pairs. Floating-point parameter values are converted to the element type of the
 network parameters, so that the loss is computed in one precision.
 
-`solve(prob, alg; resampling = false)` opts out of automatic collocation refresh for a
-training strategy and optimizer that support it. With the default, any user callback runs
-before the refresh and can stop the solve as usual.
+`solve(prob, alg; resampling = false)` opts out of automatic collocation refresh for an
+Optimisers.jl rule and a resampling strategy. Any user callback runs before the refresh
+and can stop the solve as usual.
 """
 function SciMLBase.discretize(
         pdesys::PDESystem, disc::PhysicsInformedNN; adtype = nothing, p = (),
@@ -469,47 +469,107 @@ const PINNOptimizationProblem = OptimizationProblem{
     I, F, U, P, LB, UB, IntFlags, LC, UC, S, PT,
 } where {I, F, U, P, LB, UB, IntFlags, LC, UC, S, PT <: PINNMetadata}
 
+struct PINNSavedBatch{P, G, L}
+    points::P
+    gradient::G
+    loss::L
+end
+
+mutable struct PINNSamplingHistory
+    iteration::Int
+    best::Union{Nothing, PINNSavedBatch}
+end
+
 # The wrapper also carries the opt-out through composite optimizers that call solve again.
-struct PINNSamplingCallback{C, M, P}
+struct PINNSamplingCallback{C, M, H}
     callback::C
     metadata::M
-    parameters::P
+    history::H
+    last_iteration::Union{Int, Nothing}
+end
+
+function _reset!(history::PINNSamplingHistory)
+    history.iteration = 0
+    history.best = nothing
+    return nothing
+end
+
+function _save_collocation_batch(md, p, state)
+    sys = md.metadata[]
+    points = [
+        sym => copy(getp(sys, sym)(p)) for block in md.blocks
+            for sym in (block.xs, block.w) if sym !== nothing
+    ]
+    return PINNSavedBatch(points, copy(state.grad), state.objective)
 end
 
 function (cb::PINNSamplingCallback)(state, loss...)
+    md, history = cb.metadata, cb.history
+    p = hasproperty(state, :p) ? state.p : nothing
+    (md === nothing || p === nothing) && return cb.callback(state, loss...)
+
+    iteration = state.iter
+    if history !== nothing
+        # Optimisers replays the winning iterate at the final iteration.
+        if iteration == history.iteration && iteration == cb.last_iteration
+            best = history.best
+            _reset!(history)
+            if best !== nothing
+                for (sym, points) in best.points
+                    setp(md.metadata[], sym)(p, points)
+                end
+                copyto!(state.grad, best.gradient)
+            end
+            return cb.callback(state, loss...)
+        end
+        iteration == 1 && _reset!(history)
+        if state.objective < (history.best === nothing ? Inf : history.best.loss)
+            history.best = _save_collocation_batch(md, p, state)
+        end
+    end
+
     halt = cb.callback(state, loss...)
-    if halt === false && cb.metadata !== nothing
-        p = hasproperty(state, :p) ? state.p : nothing
-        resample!(something(p, cb.parameters), cb.metadata)
+    if halt === false
+        history === nothing || (history.iteration = iteration)
+        if cb.last_iteration === nothing || iteration < cb.last_iteration
+            resample!(p, md)
+        end
+    else
+        history === nothing || _reset!(history)
     end
     return halt
 end
 
-function _pinn_sampling_callback(prob, alg, p, resampling, callback)
+function _pinn_sampling_options(prob, alg, resampling, kwargs)
     md = SciMLBase.problem_type(prob)
     if md.metadata[] === nothing || !resamples(md.disc.strategy) ||
-            !SciMLBase.allowscallback(alg) || callback isa PINNSamplingCallback
-        return callback
+            !SciMLBase.allowscallback(alg)
+        return kwargs
     end
-    return PINNSamplingCallback(callback, resampling ? md : nothing, p)
+    options = (; prob.kwargs..., kwargs...)
+    callback = get(options, :callback, Optimization.DEFAULT_CALLBACK)
+    callback isa PINNSamplingCallback && return kwargs
+    if !resampling
+        return (; kwargs..., callback = PINNSamplingCallback(callback, nothing, nothing, nothing))
+    end
+    alg isa Optimisers.AbstractRule || return kwargs
+    maxiters = get(options, :maxiters, nothing)
+    iterations = maxiters === nothing ? get(options, :epochs, nothing) : maxiters
+    last_iteration = iterations === nothing ? nothing : round(Int, iterations)
+    history = get(options, :save_best, true) ? PINNSamplingHistory(0, nothing) : nothing
+    return (; kwargs..., callback = PINNSamplingCallback(callback, md, history, last_iteration))
 end
 
-function SciMLBase.solve(
-        prob::PINNOptimizationProblem, args...; p = nothing, resampling::Bool = true,
-        callback = get(prob.kwargs, :callback, Optimization.DEFAULT_CALLBACK), kwargs...
-    )
+function SciMLBase.solve(prob::PINNOptimizationProblem, args...; resampling::Bool = true, kwargs...)
     alg = isempty(args) || first(args) === nothing ?
         get(kwargs, :alg, get(prob.kwargs, :alg, nothing)) : first(args)
-    callback = _pinn_sampling_callback(prob, alg, something(p, prob.p), resampling, callback)
-    return invoke(SciMLBase.solve, Tuple{OptimizationProblem, Vararg{Any}}, prob, args...; p, callback, kwargs...)
+    options = _pinn_sampling_options(prob, alg, resampling, kwargs)
+    return invoke(SciMLBase.solve, Tuple{OptimizationProblem, Vararg{Any}}, prob, args...; options...)
 end
 
-function SciMLBase.init(
-        prob::PINNOptimizationProblem, alg; resampling::Bool = true,
-        callback = get(prob.kwargs, :callback, Optimization.DEFAULT_CALLBACK), kwargs...
-    )
-    callback = _pinn_sampling_callback(prob, alg, prob.p, resampling, callback)
-    return invoke(SciMLBase.init, Tuple{OptimizationProblem, Any}, prob, alg; callback, kwargs...)
+function SciMLBase.init(prob::PINNOptimizationProblem, alg; resampling::Bool = true, kwargs...)
+    options = _pinn_sampling_options(prob, alg, resampling, kwargs)
+    return invoke(SciMLBase.init, Tuple{OptimizationProblem, Any}, prob, alg; options...)
 end
 
 function default_adtype(md::PINNMetadata)
@@ -556,7 +616,7 @@ _network_precision(::Type{T}, x::AbstractArray{<:AbstractFloat}) where {T} = T.(
 Draw new collocation points for every residual block whose training strategy resamples
 (`StochasticTraining` and `QuasiRandomTraining` with `resampling = true`) and store
 them in the parameter object `p` of the compiled problem. `solve` refreshes these points
-between iterations for optimizers that support callbacks. For a custom refresh schedule,
+between iterations for Optimisers.jl rules. For a custom refresh schedule,
 turn off the automatic refresh and call `resample!` in your own callback:
 
 ```julia

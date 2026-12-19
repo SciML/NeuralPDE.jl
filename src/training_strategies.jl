@@ -82,7 +82,7 @@ end
 
 A training strategy that draws `points` uniformly distributed random points in the
 domain of each equation. For PDEs, `solve` refreshes the collocation points by default with
-optimizers that support callbacks. Pass `resampling = false` to `solve` to keep the initial batch.
+Optimisers.jl rules. Pass `resampling = false` to `solve` to keep the initial batch.
 
 ## Positional Arguments
 
@@ -135,7 +135,8 @@ that accelerate the convergence in high dimensional spaces over pure random sequ
 * `bcs_points`: the number of quasi-random points in a sample for boundary conditions
   (by default, it equals `points`),
 * `sampling_alg`: the quasi-Monte Carlo sampling algorithm,
-* `resampling`: whether PDE collocation points can be refreshed during `solve` or by
+* `resampling`: whether PDE collocation points can be refreshed during `solve` with
+  Optimisers.jl rules or by
   calling [`resample!`](@ref) directly. For the
   ODE solvers, `false` generates `minibatch` samples in advance and selects one of them at
   random on every objective evaluation.

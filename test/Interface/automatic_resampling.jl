@@ -1,23 +1,33 @@
 using ADTypes: AutoForwardDiff
 using DomainSets: Interval
 using Integrals: GaussLegendre
+using LineSearches: BackTracking
 using Lux: Chain, Dense
 using ModelingToolkitBase: PDESystem, @named, @parameters
 using NeuralPDE: PhysicsInformedNN, StochasticTraining, QuasiRandomTraining,
-    GridTraining, QuadratureTraining, discretize, pinn_metadata
+    GridTraining, QuadratureTraining, discretize, pinn_metadata, resample!
 using Optimization: OptimizationCache
+using OptimizationIpopt: IpoptOptimizer
+using OptimizationOptimJL: BFGS, LBFGS
 using OptimizationOptimisers: Adam
 using Random: Xoshiro
-using SciMLBase: SciMLBase, OptimizationProblem, init, remake, solve, solve!
+using SciMLBase: SciMLBase, OptimizationProblem, init, reinit!, remake, solve, solve!
+using Statistics: mean
 using SymbolicIndexingInterface: getp
 using Symbolics: @variables, Differential
 using Test
 
 struct FixedCollocationOptimizer end
 SciMLBase.allowscallback(::FixedCollocationOptimizer) = false
+function SciMLBase.__init(prob::OptimizationProblem, opt::FixedCollocationOptimizer; kwargs...)
+    @test !haskey(kwargs, :callback)
+    return OptimizationCache(prob, opt; kwargs...)
+end
 function SciMLBase.__solve(prob::OptimizationProblem, opt::FixedCollocationOptimizer; kwargs...)
-    state = OptimizationCache(prob, opt; kwargs...)
-    return SciMLBase.build_solution(state, opt, prob.u0, prob.f(prob.u0, prob.p))
+    return solve!(SciMLBase.__init(prob, opt; kwargs...))
+end
+function SciMLBase.__solve(cache::OptimizationCache{FixedCollocationOptimizer})
+    return SciMLBase.build_solution(cache, cache.opt, cache.u0, cache.f(cache.u0, cache.p))
 end
 
 struct NestedCollocationOptimizer end
@@ -57,8 +67,6 @@ end
     initial = copy(points(prob))
     solve(prob, Adam(0.01); resampling = false, maxiters = 2, save_best = false)
     @test points(prob) == initial
-    solve(prob, FixedCollocationOptimizer(); wrap = Val(false))
-    @test points(prob) == initial
     solve(prob, NestedCollocationOptimizer(); resampling = false, maxiters = 2, save_best = false)
     @test points(prob) == initial
 
@@ -87,4 +95,82 @@ end
     @test points(incremental) == initial
     solve!(init(incremental, Adam(0.01); maxiters = 2, save_best = false))
     @test points(incremental) != initial
+
+    @testset "Callback-free optimizer" for strategy in (GridTraining(0.25), StochasticTraining(8))
+        prob = problem(strategy)
+        points = get_points(prob)
+        before = copy(points(prob))
+        solve(prob, FixedCollocationOptimizer(); wrap = Val(false))
+        solve!(init(prob, FixedCollocationOptimizer()))
+        @test points(prob) == before
+    end
+
+    @testset "Fixed-batch optimum for $opt" for opt in (
+            BFGS(linesearch = BackTracking()), LBFGS(linesearch = BackTracking()),
+        )
+        prob = problem(StochasticTraining(8))
+        points = get_points(prob)
+        before = copy(points(prob))
+        sol = solve(prob, opt; wrap = Val(false), maxiters = 10)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ [mean(before), 0.0] atol = 1.0e-8
+        @test points(prob) == before
+    end
+
+    @testset "Adam best-iterate replay" for cached in (false, true)
+        prob = problem(StochasticTraining(8))
+        points = get_points(prob)
+        batches = Matrix{Float64}[]
+        iterations = Int[]
+        objective(u, X) = mean(abs2, u[1] .- X) + abs2(u[2])
+        function callback(state, loss)
+            X = points(state.p)
+            w, b = state.u
+            @test loss ≈ objective(state.u, X) atol = 1.0e-9
+            @test state.grad ≈ [2 * (w - mean(X)), 2b] atol = 1.0e-9
+            push!(batches, copy(X))
+            push!(iterations, state.iter)
+            return false
+        end
+        opt = Adam(0.01)
+        sol = if cached
+            solve!(init(prob, opt; maxiters = 2, callback))
+        else
+            solve(prob, opt; maxiters = 2, callback, wrap = Val(false))
+        end
+        @test iterations == [1, 2, 2]
+        @test batches[2] != batches[1]
+        @test batches[end] == batches[1]
+        @test points(prob) == batches[end]
+        @test sol.objective ≈ objective(sol.u, points(prob)) atol = 1.0e-9
+    end
+
+    @testset "Cache reinitialization" begin
+        prob = problem(StochasticTraining(8))
+        points = get_points(prob)
+        before = copy(points(prob))
+        active = deepcopy(prob.p)
+        resample!(active, pinn_metadata(prob); rng = Xoshiro(42))
+        active_before = copy(points(active))
+        @test active_before != before
+
+        # Ipopt's callback state does not expose its parameter container.
+        cache = init(prob, IpoptOptimizer(); maxiters = 20, verbose = 0)
+        reinit!(cache; p = active)
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        @test points(active) == active_before
+        @test points(prob) == before
+
+        seen = Matrix{Float64}[]
+        callback = (state, loss) -> (push!(seen, copy(points(state.p))); false)
+        cache = init(prob, Adam(0.01); maxiters = 2, callback, save_best = false)
+        reinit!(cache; p = active)
+        solve!(cache)
+        @test length(seen) == 2
+        @test seen[1] == active_before
+        @test seen[2] != active_before
+        @test points(active) == seen[2]
+        @test points(prob) == before
+    end
 end
