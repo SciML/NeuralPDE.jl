@@ -301,6 +301,27 @@ SciMLBase.discretize(::PDESystem, ::NeuralPDE.PhysicsInformedNN)
 NeuralPDE.default_adtype
 ```
 
+## Adaptive activation layers
+
+Place an [`AdaptiveActivation`](@ref) after each linear hidden layer to learn one
+activation multiplier per hidden layer. For example, this chain has two inputs,
+two hidden layers, and a linear scalar output.
+
+```julia
+using NeuralPDE, Lux
+
+chain = Chain(
+    Dense(2 => 8), AdaptiveActivation(3, 1 / 3, tanh),
+    Dense(8 => 8), AdaptiveActivation(3, 1 / 3, tanh),
+    Dense(8 => 1)
+)
+discretization = PhysicsInformedNN(chain, GridTraining(0.1))
+```
+
+```@docs
+NeuralPDE.AdaptiveActivation
+```
+
 ## `symbolic_discretize` and the generated `System`
 
 ```@docs
