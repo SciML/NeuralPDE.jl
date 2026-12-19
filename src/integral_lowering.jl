@@ -38,6 +38,7 @@ function _collect_missing_domains!(found, ex, dvops, ivs)
     op = operation(ex)
     if op isa Symbolics.Integral
         for v in _integral_variables(op.domain)
+            any(x -> isequal(x, v), ivs) && continue
             any(x -> isequal(x, v), found) || push!(found, v)
         end
         lbs, ubs = _integral_bounds(op.domain.domain)
