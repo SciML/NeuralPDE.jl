@@ -123,7 +123,7 @@ end
         batches = Matrix{Float64}[]
         iterations = Int[]
         objective(u, X) = mean(abs2, u[1] .- X) + abs2(u[2])
-        function callback(state, loss)
+        record_replay = function (state, loss)
             X = points(state.p)
             w, b = state.u
             @test loss ≈ objective(state.u, X) atol = 1.0e-9
@@ -134,9 +134,9 @@ end
         end
         opt = Adam(0.01)
         sol = if cached
-            solve!(init(prob, opt; maxiters = 2, callback))
+            solve!(init(prob, opt; maxiters = 2, callback = record_replay))
         else
-            solve(prob, opt; maxiters = 2, callback, wrap = Val(false))
+            solve(prob, opt; maxiters = 2, callback = record_replay, wrap = Val(false))
         end
         @test iterations == [1, 2, 2]
         @test batches[2] != batches[1]
@@ -160,16 +160,16 @@ end
         points = get_points(prob)
         batches = Matrix{Float64}[]
         iterations = Int[]
-        function callback(state, loss)
+        record_batches = function (state, loss)
             push!(batches, copy(points(state.p)))
             push!(iterations, state.iter)
             return false
         end
         opt = Adam(0.05)
         sol = if cached
-            solve!(init(prob, opt; maxiters = 3, callback))
+            solve!(init(prob, opt; maxiters = 3, callback = record_batches))
         else
-            solve(prob, opt; maxiters = 3, callback, wrap = Val(false))
+            solve(prob, opt; maxiters = 3, callback = record_batches, wrap = Val(false))
         end
         @test iterations == [1, 2, 3, 3]
         @test batches[2] != batches[3]
@@ -214,7 +214,7 @@ end
         before = copy(points(prob))
         active = deepcopy(prob.p)
         calls = Int[]
-        function callback(state, loss)
+        check_replay_gradient = function (state, loss)
             if !isempty(calls) && state.iter == last(calls)
                 w, b = state.u
                 @test state.grad ≈ [2 * (w - mean(points(state.p))), 2b] atol = 1.0e-9
@@ -222,7 +222,7 @@ end
             push!(calls, state.iter)
             return false
         end
-        cache = init(prob, Adam(0.01); maxiters = 2, callback)
+        cache = init(prob, Adam(0.01); maxiters = 2, callback = check_replay_gradient)
         reinit!(cache; p = active)
         solve!(cache)
         @test calls == [1, 2, 2]
