@@ -39,7 +39,7 @@ using OptimizationIpopt
         IpoptOptimizer(;
             acceptable_iter = 0, constr_viol_tol, nlp_scaling_method = "none"
         );
-        maxiters = 100, reltol = 1.0e-8, verbose = 0
+        maxiters = 100, reltol = 1.0e-8, verbose = 0, resampling = false
     )
     penalty_sol = ipopt(penalty_prob)
     constrained_sol = ipopt(constrained_prob)
