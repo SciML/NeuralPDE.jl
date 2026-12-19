@@ -469,9 +469,8 @@ const PINNOptimizationProblem = OptimizationProblem{
     I, F, U, P, LB, UB, IntFlags, LC, UC, S, PT,
 } where {I, F, U, P, LB, UB, IntFlags, LC, UC, S, PT <: PINNMetadata}
 
-struct PINNSavedBatch{P, G, L}
+struct PINNSavedBatch{P, L}
     points::P
-    gradient::G
     loss::L
 end
 
@@ -494,13 +493,13 @@ function _reset!(history::PINNSamplingHistory)
     return nothing
 end
 
-function _save_collocation_batch(md, p, state)
+function _save_collocation_batch(md, p, loss)
     sys = md.metadata[]
     points = [
         sym => copy(getp(sys, sym)(p)) for block in md.blocks
             for sym in (block.xs, block.w) if sym !== nothing
     ]
-    return PINNSavedBatch(points, copy(state.grad), state.objective)
+    return PINNSavedBatch(points, loss)
 end
 
 function (cb::PINNSamplingCallback)(state, loss...)
@@ -510,21 +509,14 @@ function (cb::PINNSamplingCallback)(state, loss...)
 
     iteration = state.iter
     if history !== nothing
-        # Optimisers replays the winning iterate at the final iteration.
+        # Optimisers calls back again after differentiating the winning iterate.
         if iteration == history.iteration && iteration == cb.last_iteration
-            best = history.best
             _reset!(history)
-            if best !== nothing
-                for (sym, points) in best.points
-                    setp(md.metadata[], sym)(p, points)
-                end
-                copyto!(state.grad, best.gradient)
-            end
             return cb.callback(state, loss...)
         end
         iteration == 1 && _reset!(history)
         if state.objective < (history.best === nothing ? Inf : history.best.loss)
-            history.best = _save_collocation_batch(md, p, state)
+            history.best = _save_collocation_batch(md, p, state.objective)
         end
     end
 
@@ -533,6 +525,11 @@ function (cb::PINNSamplingCallback)(state, loss...)
         history === nothing || (history.iteration = iteration)
         if cb.last_iteration === nothing || iteration < cb.last_iteration
             resample!(p, md)
+        elseif history !== nothing && history.best !== nothing
+            # Optimisers differentiates the winning weights before the replay callback.
+            for (sym, points) in history.best.points
+                setp(md.metadata[], sym)(p, points)
+            end
         end
     else
         history === nothing || _reset!(history)

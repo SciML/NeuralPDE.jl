@@ -10,7 +10,7 @@ using Optimization: OptimizationCache
 using OptimizationIpopt: IpoptOptimizer
 using OptimizationOptimJL: BFGS, LBFGS
 using OptimizationOptimisers: Adam
-using Random: Xoshiro
+using Random: Xoshiro, seed!
 using SciMLBase: SciMLBase, OptimizationProblem, init, reinit!, remake, solve, solve!
 using Statistics: mean
 using SymbolicIndexingInterface: getp
@@ -145,6 +145,40 @@ end
         @test sol.objective ≈ objective(sol.u, points(prob)) atol = 1.0e-9
     end
 
+    @testset "Restore winning batch before replay differentiation" for cached in (false, true)
+        @named nonlinear = PDESystem(
+            Differential(x)(u(x)) + sqrt(u(x)) ~ 1.5, [u(0.0) ~ 0.0],
+            [x ∈ Interval(0.0, 1.0)], [x], [u(x)]
+        )
+        disc = PhysicsInformedNN(
+            Chain(Dense(1, 1)), StochasticTraining(8);
+            init_params = [1.0, 0.01], rng = Xoshiro(1)
+        )
+        prob = discretize(nonlinear, disc; adtype = AutoForwardDiff())
+        seed!(pinn_metadata(prob).disc.rng, 261)
+        resample!(prob)
+        points = get_points(prob)
+        batches = Matrix{Float64}[]
+        iterations = Int[]
+        function callback(state, loss)
+            push!(batches, copy(points(state.p)))
+            push!(iterations, state.iter)
+            return false
+        end
+        opt = Adam(0.05)
+        sol = if cached
+            solve!(init(prob, opt; maxiters = 3, callback))
+        else
+            solve(prob, opt; maxiters = 3, callback, wrap = Val(false))
+        end
+        @test iterations == [1, 2, 3, 3]
+        @test batches[2] != batches[3]
+        @test points(prob) == batches[end] == batches[2]
+        w, b = sol.u
+        @test minimum(w .* batches[3] .+ b) < 0
+        @test sol.objective ≈ mean(abs2, w .+ sqrt.(w .* batches[2] .+ b) .- 1.5) + abs2(b)
+    end
+
     @testset "Cache reinitialization" begin
         prob = problem(StochasticTraining(8))
         points = get_points(prob)
@@ -171,6 +205,28 @@ end
         @test seen[1] == active_before
         @test seen[2] != active_before
         @test points(active) == seen[2]
+        @test points(prob) == before
+    end
+
+    @testset "Adam replay gradient after cache reinitialization" begin
+        prob = problem(StochasticTraining(8))
+        points = get_points(prob)
+        before = copy(points(prob))
+        active = deepcopy(prob.p)
+        calls = Int[]
+        function callback(state, loss)
+            if !isempty(calls) && state.iter == last(calls)
+                w, b = state.u
+                @test state.grad ≈ [2 * (w - mean(points(state.p))), 2b] atol = 1.0e-9
+            end
+            push!(calls, state.iter)
+            return false
+        end
+        cache = init(prob, Adam(0.01); maxiters = 2, callback)
+        reinit!(cache; p = active)
+        solve!(cache)
+        @test calls == [1, 2, 2]
+        @test points(active) != before
         @test points(prob) == before
     end
 end

@@ -21,8 +21,8 @@ reduced into a cost:
 For `PhysicsInformedNN`, `solve(prob, optimizer)` refreshes points between iterations for
 resampling strategies with Optimisers.jl rules such as Adam. The user callback runs before
 the refresh and can stop the solve. The refresh uses the active batch from the callback
-state. When Optimisers returns the best iterate, its batch and gradient are restored
-before the final callback.
+state. When Optimisers returns the best iterate, its batch is restored before Optimisers
+computes the final gradient and calls the callback again.
 
 Quasi-Newton, interior-point, and other optimizers use one batch by default. Grid and
 quadrature rules also use fixed points. Pass `resampling = false` to `solve` or `init` to
