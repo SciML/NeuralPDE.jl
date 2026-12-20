@@ -5,7 +5,7 @@ using LineSearches: BackTracking
 using Lux: Chain, Dense
 using ModelingToolkitBase: PDESystem, @named, @parameters
 using NeuralPDE: PhysicsInformedNN, StochasticTraining, QuasiRandomTraining,
-    GridTraining, QuadratureTraining, discretize, pinn_metadata, resample!
+    GridTraining, QuadratureTraining, PINNSamplingCallbackCtx, discretize, pinn_metadata, resample!
 using Optimization: OptimizationCache
 using OptimizationIpopt: IpoptOptimizer
 using OptimizationOptimJL: BFGS, LBFGS
@@ -14,6 +14,7 @@ using Random: Xoshiro, seed!
 using SciMLBase: SciMLBase, OptimizationProblem, init, reinit!, remake, solve, solve!
 using Statistics: mean
 using SymbolicIndexingInterface: getp
+using SymbolicUtils: getmetadata
 using Symbolics: @variables, Differential
 using Test
 
@@ -23,8 +24,15 @@ function SciMLBase.__init(prob::OptimizationProblem, opt::FixedCollocationOptimi
     @test !haskey(kwargs, :callback)
     return OptimizationCache(prob, opt; kwargs...)
 end
+function SciMLBase.__init(prob::OptimizationProblem, opt::FixedCollocationOptimizer, local_opt; maxiters = 2)
+    @test local_opt === Adam(0.025)
+    return OptimizationCache(prob, opt; maxiters)
+end
 function SciMLBase.__solve(prob::OptimizationProblem, opt::FixedCollocationOptimizer; kwargs...)
     return solve!(SciMLBase.__init(prob, opt; kwargs...))
+end
+function SciMLBase.__solve(prob::OptimizationProblem, opt::FixedCollocationOptimizer, local_opt; kwargs...)
+    return solve!(SciMLBase.__init(prob, opt, local_opt; kwargs...))
 end
 function SciMLBase.__solve(cache::OptimizationCache{FixedCollocationOptimizer})
     return SciMLBase.build_solution(cache, cache.opt, cache.u0, cache.f(cache.u0, cache.p))
@@ -47,6 +55,7 @@ end
         return discretize(sys, disc; adtype = AutoForwardDiff(), problem_options...)
     end
     get_points(prob) = getp(prob, first(pinn_metadata(prob).blocks).xs)
+    sampling_callback(prob) = getmetadata(prob.f.sys, PINNSamplingCallbackCtx, nothing)
 
     @testset "$strategy" for (strategy, redraw) in (
             (StochasticTraining(8), true),
@@ -56,7 +65,8 @@ end
             (QuadratureTraining(; quadrature_alg = GaussLegendre(n = 8)), false),
         )
         prob = problem(strategy)
-        @test haskey(prob.kwargs, :callback) == redraw
+        @test (sampling_callback(prob) !== nothing) == redraw
+        @test !haskey(prob.kwargs, :callback)
         points = get_points(prob)
         initial = copy(points(prob))
         solve(prob, Adam(0.01); maxiters = 2, save_best = false)
@@ -67,7 +77,7 @@ end
             StochasticTraining(8), QuasiRandomTraining(8),
         )
         prob = problem(strategy; resampling = false)
-        @test !haskey(prob.kwargs, :callback)
+        @test sampling_callback(prob) === nothing
         points = get_points(prob)
         initial = copy(points(prob))
         solve(prob, Adam(0.01); maxiters = 2, save_best = false)
@@ -103,7 +113,8 @@ end
         prob = problem(StochasticTraining(8); problem_options = (; callback))
         points = get_points(prob)
         initial = copy(points(prob))
-        @test get(prob.kwargs, :callback, callback) !== callback
+        @test sampling_callback(prob) !== nothing
+        @test prob.kwargs[:callback] === callback
         @test prob.f(prob.u0, prob.p) == prob.f(prob.u0, prob.p)
         @test points(prob) == initial
 
@@ -147,6 +158,10 @@ end
         before = copy(points(prob))
         solve(prob, FixedCollocationOptimizer(); wrap = Val(false))
         solve!(init(prob, FixedCollocationOptimizer()))
+        outer, local_opt = FixedCollocationOptimizer(), Adam(0.025)
+        expected = prob.f(prob.u0, prob.p)
+        @test solve(prob, outer, local_opt; wrap = Val(false)).objective ≈ expected
+        @test solve!(init(prob, outer, local_opt)).objective ≈ expected
         @test points(prob) == before
     end
 

@@ -18,8 +18,8 @@ reduced into a cost:
     GaussLegendre(n = ...)`), quadrature of the squared residual normalized by the domain
     measure.
 
-By default, `PhysicsInformedNN` attaches a collocation callback to the generated
-`OptimizationProblem` for strategies that resample. Optimisers.jl rules such as Adam
+By default, `PhysicsInformedNN` saves a collocation callback in the system metadata of the
+generated `OptimizationProblem` for strategies that resample. Optimisers.jl rules such as Adam
 trigger the refresh between iterations, so each loss and gradient evaluation uses a
 fixed batch. The user callback runs before the refresh and can stop the solve. When
 Optimisers returns the best iterate, its batch is restored before Optimisers computes
