@@ -18,11 +18,12 @@ reduced into a cost:
     GaussLegendre(n = ...)`), quadrature of the squared residual normalized by the domain
     measure.
 
-By default, `PhysicsInformedNN` enables automatic refresh between iterations of
-`solve(prob, optimizer)` for resampling strategies with Optimisers.jl rules such as Adam.
-The user callback runs before the refresh and can stop the solve. The refresh uses the
-active batch from the callback state. When Optimisers returns the best iterate, its batch
-is restored before Optimisers computes the final gradient and calls the callback again.
+By default, `PhysicsInformedNN` attaches a collocation callback to the generated
+`OptimizationProblem` for strategies that resample. Optimisers.jl rules such as Adam
+trigger the refresh between iterations, so each loss and gradient evaluation uses a
+fixed batch. The user callback runs before the refresh and can stop the solve. When
+Optimisers returns the best iterate, its batch is restored before Optimisers computes
+the final gradient and calls the callback again.
 
 To keep a fixed batch for your problem, construct the discretizer with
 `PhysicsInformedNN(chain, strategy; resampling = false)`. For a custom schedule,

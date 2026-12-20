@@ -42,9 +42,9 @@ end
         Differential(x)(u(x)) ~ x, [u(0.0) ~ 0.0],
         [x ∈ Interval(0.0, 1.0)], [x], [u(x)]
     )
-    function problem(strategy; kwargs...)
+    function problem(strategy; problem_options = (;), kwargs...)
         disc = PhysicsInformedNN(Chain(Dense(1, 1)), strategy; rng = Xoshiro(1), kwargs...)
-        return discretize(sys, disc; adtype = AutoForwardDiff())
+        return discretize(sys, disc; adtype = AutoForwardDiff(), problem_options...)
     end
     get_points(prob) = getp(prob, first(pinn_metadata(prob).blocks).xs)
 
@@ -56,6 +56,7 @@ end
             (QuadratureTraining(; quadrature_alg = GaussLegendre(n = 8)), false),
         )
         prob = problem(strategy)
+        @test haskey(prob.kwargs, :callback) == redraw
         points = get_points(prob)
         initial = copy(points(prob))
         solve(prob, Adam(0.01); maxiters = 2, save_best = false)
@@ -66,6 +67,7 @@ end
             StochasticTraining(8), QuasiRandomTraining(8),
         )
         prob = problem(strategy; resampling = false)
+        @test !haskey(prob.kwargs, :callback)
         points = get_points(prob)
         initial = copy(points(prob))
         solve(prob, Adam(0.01); maxiters = 2, save_best = false)
@@ -93,6 +95,30 @@ end
         @test length(batches) == 3
         @test batches[1] == batches[2] == initial
         @test points(prob) == batches[3] != initial
+    end
+
+    @testset "Callback supplied by the discretizer" begin
+        calls = Ref(0)
+        callback = (state, loss) -> (calls[] += 1; false)
+        prob = problem(StochasticTraining(8); problem_options = (; callback))
+        points = get_points(prob)
+        initial = copy(points(prob))
+        @test get(prob.kwargs, :callback, callback) !== callback
+        @test prob.f(prob.u0, prob.p) == prob.f(prob.u0, prob.p)
+        @test points(prob) == initial
+
+        solve!(init(prob, Adam(0.01); maxiters = 2, save_best = false))
+        @test calls[] == 2
+        @test points(prob) == initial
+
+        solve(prob, BFGS(linesearch = BackTracking()); maxiters = 10)
+        @test calls[] > 2
+        @test points(prob) == initial
+
+        calls[] = 0
+        solve(prob, Adam(0.01); maxiters = 2, save_best = false)
+        @test calls[] == 2
+        @test points(prob) != initial
     end
 
     # A user callback observes the batch used to evaluate its loss and can stop the solve.
