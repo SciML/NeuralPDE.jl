@@ -445,9 +445,9 @@ a weighted sum. Parameters of the `PDESystem` without a value in
 value` pairs. Floating-point parameter values are converted to the element type of the
 network parameters, so that the loss is computed in one precision.
 
-`solve(prob, alg; resampling = false)` opts out of automatic collocation refresh for an
-Optimisers.jl rule and a resampling strategy. Any user callback runs before the refresh
-and can stop the solve as usual.
+Set `resampling = false` on [`PhysicsInformedNN`](@ref) to keep a fixed batch for the
+resulting problem. `solve(prob, alg; resampling = false)` also opts out for a single
+solve. Any user callback runs before the refresh and can stop the solve as usual.
 """
 function SciMLBase.discretize(
         pdesys::PDESystem, disc::PhysicsInformedNN; adtype = nothing, p = (),
@@ -539,7 +539,8 @@ end
 
 function _pinn_sampling_options(prob, alg, resampling, kwargs)
     md = SciMLBase.problem_type(prob)
-    if md.metadata[] === nothing || !resamples(md.disc.strategy) ||
+    if md.metadata[] === nothing || (md.disc isa PhysicsInformedNN && !md.disc.resampling) ||
+            !resamples(md.disc.strategy) ||
             !SciMLBase.allowscallback(alg)
         return kwargs
     end
@@ -607,9 +608,9 @@ _network_precision(::Type{T}, x::AbstractArray{<:AbstractFloat}) where {T} = T.(
 
 Draw new collocation points for every residual block whose training strategy resamples
 (`StochasticTraining` and `QuasiRandomTraining` with `resampling = true`) and store
-them in the parameter object `p` of the compiled problem. `solve` refreshes these points
-between iterations for Optimisers.jl rules. For a custom refresh schedule,
-turn off the automatic refresh and call `resample!` in your own callback:
+them in the parameter object `p` of the compiled problem. For a custom schedule, set
+`resampling = false` on [`PhysicsInformedNN`](@ref) or pass it to `solve` for one run.
+Call `resample!` from your callback:
 
 ```julia
 md = pinn_metadata(prob)

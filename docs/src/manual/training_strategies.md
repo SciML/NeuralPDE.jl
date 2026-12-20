@@ -18,17 +18,18 @@ reduced into a cost:
     GaussLegendre(n = ...)`), quadrature of the squared residual normalized by the domain
     measure.
 
-For `PhysicsInformedNN`, `solve(prob, optimizer)` refreshes points between iterations for
-resampling strategies with Optimisers.jl rules such as Adam. The user callback runs before
-the refresh and can stop the solve. The refresh uses the active batch from the callback
-state. When Optimisers returns the best iterate, its batch is restored before Optimisers
-computes the final gradient and calls the callback again.
+By default, `PhysicsInformedNN` enables automatic refresh between iterations of
+`solve(prob, optimizer)` for resampling strategies with Optimisers.jl rules such as Adam.
+The user callback runs before the refresh and can stop the solve. The refresh uses the
+active batch from the callback state. When Optimisers returns the best iterate, its batch
+is restored before Optimisers computes the final gradient and calls the callback again.
 
-Quasi-Newton, interior-point, and other optimizers use one batch by default. Grid and
-quadrature rules also use fixed points. Standalone `init` keeps a fixed batch. Pass
-`resampling = false` to `solve` to keep one batch with Optimisers.jl rules. For a custom
-schedule, use the same option and call [`resample!`](@ref) from your callback with the
-active parameters.
+To keep a fixed batch for your problem, construct the discretizer with
+`PhysicsInformedNN(chain, strategy; resampling = false)`. You can also pass
+`resampling = false` to `solve` for a single run. For a custom schedule, disable
+automatic refresh and call [`resample!`](@ref) from your callback with the active
+parameters. Quasi-Newton, interior-point, and other optimizers, grid and quadrature rules,
+and standalone `init` use a fixed batch.
 
 ## Recommendations
 

@@ -43,8 +43,8 @@ end
         [x ∈ Interval(0.0, 1.0)], [x], [u(x)]
     )
     function problem(strategy; kwargs...)
-        disc = PhysicsInformedNN(Chain(Dense(1, 1)), strategy; rng = Xoshiro(1))
-        return discretize(sys, disc; adtype = AutoForwardDiff(), kwargs...)
+        disc = PhysicsInformedNN(Chain(Dense(1, 1)), strategy; rng = Xoshiro(1), kwargs...)
+        return discretize(sys, disc; adtype = AutoForwardDiff())
     end
     get_points(prob) = getp(prob, first(pinn_metadata(prob).blocks).xs)
 
@@ -60,6 +60,23 @@ end
         initial = copy(points(prob))
         solve(prob, Adam(0.01); maxiters = 2, save_best = false)
         @test (points(prob) != initial) == redraw
+    end
+
+    @testset "Discretizer opt-out for $strategy" for strategy in (
+            StochasticTraining(8), QuasiRandomTraining(8),
+        )
+        prob = problem(strategy; resampling = false)
+        points = get_points(prob)
+        initial = copy(points(prob))
+        solve(prob, Adam(0.01); maxiters = 2, save_best = false)
+        @test points(prob) == initial
+
+        remade = remake(prob)
+        solve(remade, NestedCollocationOptimizer(); maxiters = 2, save_best = false)
+        @test points(remade) == initial
+
+        resample!(prob)
+        @test points(prob) != initial
     end
 
     prob = problem(StochasticTraining(8))
