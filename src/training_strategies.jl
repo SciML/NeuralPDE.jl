@@ -82,7 +82,8 @@ end
 
 A training strategy that draws `points` uniformly distributed random points in the
 domain of each equation. For PDEs, `solve` refreshes the collocation points by default with
-Optimisers.jl rules. Pass `resampling = false` to `solve` to keep the initial batch.
+Optimisers.jl rules. Set `resampling = false` on [`PhysicsInformedNN`](@ref) to keep the
+initial batch.
 
 ## Positional Arguments
 

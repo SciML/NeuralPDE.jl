@@ -79,15 +79,26 @@ end
         @test points(prob) != initial
     end
 
+    @testset "Manual callback schedule" begin
+        prob = problem(StochasticTraining(8); resampling = false)
+        points = get_points(prob)
+        initial = copy(points(prob))
+        batches = Matrix{Float64}[]
+        record_batch = function (state, loss)
+            push!(batches, copy(points(state.p)))
+            state.iter == 2 && resample!(state.p, pinn_metadata(prob))
+            return false
+        end
+        solve(prob, Adam(0.01); maxiters = 3, save_best = false, callback = record_batch)
+        @test length(batches) == 3
+        @test batches[1] == batches[2] == initial
+        @test points(prob) == batches[3] != initial
+    end
+
+    # A user callback observes the batch used to evaluate its loss and can stop the solve.
     prob = problem(StochasticTraining(8))
     points = get_points(prob)
     initial = copy(points(prob))
-    solve(prob, Adam(0.01); resampling = false, maxiters = 2, save_best = false)
-    @test points(prob) == initial
-    solve(prob, NestedCollocationOptimizer(); resampling = false, maxiters = 2, save_best = false)
-    @test points(prob) == initial
-
-    # A user callback observes the batch used to evaluate its loss and can stop the solve.
     seen = Matrix{Float64}[]
     callback = (state, loss) -> (push!(seen, copy(points(state.p))); length(seen) == 2)
     ret = solve(prob; alg = Adam(0.01), maxiters = 5, save_best = false, callback, wrap = Val(false))

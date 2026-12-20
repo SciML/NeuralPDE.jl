@@ -25,11 +25,10 @@ active batch from the callback state. When Optimisers returns the best iterate, 
 is restored before Optimisers computes the final gradient and calls the callback again.
 
 To keep a fixed batch for your problem, construct the discretizer with
-`PhysicsInformedNN(chain, strategy; resampling = false)`. You can also pass
-`resampling = false` to `solve` for a single run. For a custom schedule, disable
-automatic refresh and call [`resample!`](@ref) from your callback with the active
-parameters. Quasi-Newton, interior-point, and other optimizers, grid and quadrature rules,
-and standalone `init` use a fixed batch.
+`PhysicsInformedNN(chain, strategy; resampling = false)`. For a custom schedule,
+disable automatic refresh and call [`resample!`](@ref) from your callback with
+the active parameters. Quasi-Newton and interior-point optimizers use a fixed batch,
+as do grid and quadrature rules and standalone `init`.
 
 ## Recommendations
 

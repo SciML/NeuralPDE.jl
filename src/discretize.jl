@@ -446,8 +446,8 @@ value` pairs. Floating-point parameter values are converted to the element type 
 network parameters, so that the loss is computed in one precision.
 
 Set `resampling = false` on [`PhysicsInformedNN`](@ref) to keep a fixed batch for the
-resulting problem. `solve(prob, alg; resampling = false)` also opts out for a single
-solve. Any user callback runs before the refresh and can stop the solve as usual.
+resulting problem. Any user callback runs before the refresh and can stop the solve as
+usual.
 """
 function SciMLBase.discretize(
         pdesys::PDESystem, disc::PhysicsInformedNN; adtype = nothing, p = (),
@@ -479,7 +479,6 @@ mutable struct PINNSamplingHistory
     best::Union{Nothing, PINNSavedBatch}
 end
 
-# The wrapper also carries the opt-out through composite optimizers that call solve again.
 struct PINNSamplingCallback{C, M, H}
     callback::C
     metadata::M
@@ -505,7 +504,7 @@ end
 function (cb::PINNSamplingCallback)(state, loss...)
     md, history = cb.metadata, cb.history
     p = hasproperty(state, :p) ? state.p : nothing
-    (md === nothing || p === nothing) && return cb.callback(state, loss...)
+    p === nothing && return cb.callback(state, loss...)
 
     iteration = state.iter
     if history !== nothing
@@ -537,7 +536,8 @@ function (cb::PINNSamplingCallback)(state, loss...)
     return halt
 end
 
-function _pinn_sampling_options(prob, alg, resampling, kwargs)
+function _pinn_sampling_options(prob, alg, kwargs)
+    alg isa Optimisers.AbstractRule || return kwargs
     md = SciMLBase.problem_type(prob)
     if md.metadata[] === nothing || (md.disc isa PhysicsInformedNN && !md.disc.resampling) ||
             !resamples(md.disc.strategy) ||
@@ -547,10 +547,6 @@ function _pinn_sampling_options(prob, alg, resampling, kwargs)
     options = (; prob.kwargs..., kwargs...)
     callback = get(options, :callback, Optimization.DEFAULT_CALLBACK)
     callback isa PINNSamplingCallback && return kwargs
-    if !resampling
-        return (; kwargs..., callback = PINNSamplingCallback(callback, nothing, nothing, nothing))
-    end
-    alg isa Optimisers.AbstractRule || return kwargs
     maxiters = get(options, :maxiters, nothing)
     iterations = maxiters === nothing ? get(options, :epochs, nothing) : maxiters
     last_iteration = iterations === nothing ? nothing : round(Int, iterations)
@@ -558,10 +554,10 @@ function _pinn_sampling_options(prob, alg, resampling, kwargs)
     return (; kwargs..., callback = PINNSamplingCallback(callback, md, history, last_iteration))
 end
 
-function SciMLBase.solve(prob::PINNOptimizationProblem, args...; resampling::Bool = true, kwargs...)
+function SciMLBase.solve(prob::PINNOptimizationProblem, args...; kwargs...)
     alg = isempty(args) || first(args) === nothing ?
         get(kwargs, :alg, get(prob.kwargs, :alg, nothing)) : first(args)
-    options = _pinn_sampling_options(prob, alg, resampling, kwargs)
+    options = _pinn_sampling_options(prob, alg, kwargs)
     return invoke(SciMLBase.solve, Tuple{OptimizationProblem, Vararg{Any}}, prob, args...; options...)
 end
 
@@ -608,14 +604,16 @@ _network_precision(::Type{T}, x::AbstractArray{<:AbstractFloat}) where {T} = T.(
 
 Draw new collocation points for every residual block whose training strategy resamples
 (`StochasticTraining` and `QuasiRandomTraining` with `resampling = true`) and store
-them in the parameter object `p` of the compiled problem. For a custom schedule, set
-`resampling = false` on [`PhysicsInformedNN`](@ref) or pass it to `solve` for one run.
-Call `resample!` from your callback:
+them in the parameter object `p` of the compiled problem. For a custom schedule,
+disable automatic refresh on [`PhysicsInformedNN`](@ref) and call `resample!` from
+your callback:
 
 ```julia
+disc = PhysicsInformedNN(chain, strategy; resampling = false)
+prob = discretize(pdesys, disc)
 md = pinn_metadata(prob)
 cb = (state, loss) -> (state.iter % 25 == 0 && resample!(state.p, md); false)
-solve(prob, Adam(); resampling = false, callback = cb, maxiters = 1000)
+solve(prob, Adam(); callback = cb, maxiters = 1000, save_best = false)
 ```
 """
 function resample!(p, md::PINNMetadata; rng = md.disc.rng)

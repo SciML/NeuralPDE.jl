@@ -87,7 +87,7 @@ chain = Chain(WrappedFunction(periodic_x),
 disc = PhysicsInformedNN(chain, QuasiRandomTraining(256; bcs_points = 64);
     rng = Xoshiro(1))
 prob = discretize(heat, disc)
-sol = solve(prob, BFGS(linesearch = BackTracking()); maxiters = 1000, resampling = false)
+sol = solve(prob, BFGS(linesearch = BackTracking()); maxiters = 1000)
 
 ts, xs = range(0.0, 1.0, 21), range(0.0, 2π, 51)
 max_error = maximum(abs(sol(a, b; dv = u(t, x)) - exp(-a) * sin(b)) for a in ts, b in xs)
@@ -151,7 +151,7 @@ optimizer = IpoptOptimizer(; acceptable_iter = 0, constr_viol_tol,
     nlp_scaling_method = "none")
 
 results = map((:penalty, :constraints), (penalty_prob, constrained_prob)) do policy, prob
-    sol = solve(prob, optimizer; maxiters = 100, reltol = 1.0e-8, verbose = 0, resampling = false)
+    sol = solve(prob, optimizer; maxiters = 100, reltol = 1.0e-8, verbose = 0)
     status = sol.original_sol.original.status
     @assert status == 0 # Ipopt's documented C API code for Solve_Succeeded
     residual = zeros(length(constrained_prob.lcons))

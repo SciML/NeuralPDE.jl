@@ -10,9 +10,9 @@ import DomainSets: Interval, infimum, supremum
 Adam with the (optional, resampling) callback followed by BFGS on fixed collocation points.
 """
 function train(prob; adam_iters = 500, bfgs_iters = 500, callback = (state, loss) -> false)
-    res = solve(prob, Adam(0.01); maxiters = adam_iters, callback, resampling = false)
+    res = solve(prob, Adam(0.01); maxiters = adam_iters, callback)
     prob = remake(prob; u0 = res.original_sol.u)
-    return solve(prob, BFGS(; linesearch = BackTracking()); maxiters = bfgs_iters, resampling = false)
+    return solve(prob, BFGS(; linesearch = BackTracking()); maxiters = bfgs_iters)
 end
 
 pde_strategies() = [
