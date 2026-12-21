@@ -437,28 +437,143 @@ Build the `OptimizationProblem` for training the physics-informed neural network
 `symbolic_discretize` produces the `System`, the collocation points are sampled with
 `discretization.strategy`, and `OptimizationProblem(complete(sys), op; kwargs...)`
 generates the objective; the network parameters stay array unknowns, so no `mtkcompile`
-pass (which would scalarize them) is involved. All keyword arguments are forwarded to the
-`OptimizationProblem` constructor; in particular `adtype` selects the automatic
+pass (which would scalarize them) is involved. Other keyword arguments are forwarded to the
+`OptimizationProblem` constructor. The `adtype` keyword selects the automatic
 differentiation backend (default [`default_adtype`](@ref)) and `weights` scalarizes the costs with
 a weighted sum. Parameters of the `PDESystem` without a value in
 `pdesys.initial_conditions` must be given through `p`, a collection of `parameter =>
 value` pairs. Floating-point parameter values are converted to the element type of the
 network parameters, so that the loss is computed in one precision.
+
+For strategies that resample, the discretizer stores a collocation callback in the
+problem's system metadata. Compatible optimizers call it between steps. The user
+`callback` runs before the refresh and can stop the solve. Set `resampling = false` on
+[`PhysicsInformedNN`](@ref) to keep a fixed batch for the resulting problem.
 """
 function SciMLBase.discretize(
-        pdesys::PDESystem, disc::PhysicsInformedNN; adtype = nothing, p = (),
+        pdesys::PDESystem, disc::PhysicsInformedNN; adtype = nothing, p = (), callback = nothing,
         kwargs...
     )
     sys = symbolic_discretize(pdesys, disc)
     md = pinn_metadata(sys)
     adtype = isnothing(adtype) ? default_adtype(md) : adtype
     csys = complete(sys)
+    if disc.resampling && resamples(disc.strategy)
+        csys = SymbolicUtils.setmetadata(csys, PINNSamplingCallbackCtx, PINNSamplingCallback(disc.rng))
+    end
     PDEBase.add_metadata!(md, csys)
     op = operating_point(md, disc.rng)
     for (k, val) in p
         op[k] = _network_precision(_param_eltype(disc), val)
     end
-    return OptimizationProblem(csys, op; adtype, u0_eltype = _param_eltype(disc), kwargs...)
+    prob = OptimizationProblem(csys, op; adtype, u0_eltype = _param_eltype(disc), kwargs...)
+    # Symbolic lowering processes callbacks only for time-dependent systems.
+    return callback === nothing ? prob : SciMLBase.remake(prob; callback)
+end
+
+const PINNOptimizationProblem = OptimizationProblem{
+    I, F, U, P, LB, UB, IntFlags, LC, UC, S, PT,
+} where {I, F, U, P, LB, UB, IntFlags, LC, UC, S, PT <: PINNMetadata}
+
+struct PINNSavedBatch{P, L}
+    points::P
+    loss::L
+end
+
+mutable struct PINNSamplingHistory
+    iteration::Int
+    best::Union{Nothing, PINNSavedBatch}
+end
+
+struct PINNSamplingCallback{R}
+    rng::R
+end
+
+struct PINNSamplingCallbackCtx end
+
+struct PINNSamplingRun{S, M, U, H}
+    sampling::S
+    metadata::M
+    user_callback::U
+    history::H
+    last_iteration::Union{Int, Nothing}
+end
+
+function _reset!(history::PINNSamplingHistory)
+    history.iteration = 0
+    history.best = nothing
+    return nothing
+end
+
+function _save_collocation_batch(md, p, loss)
+    sys = md.metadata[]
+    points = [
+        sym => copy(getp(sys, sym)(p)) for block in md.blocks
+            for sym in (block.xs, block.w) if sym !== nothing
+    ]
+    return PINNSavedBatch(points, loss)
+end
+
+(run::PINNSamplingRun)(state, loss...) = run.sampling(run, state, loss...)
+
+function (sampling::PINNSamplingCallback)(run, state, loss...)
+    md, cb = run.metadata, run.user_callback
+    history, last_iteration = run.history, run.last_iteration
+    p = hasproperty(state, :p) ? state.p : nothing
+    p === nothing && return cb(state, loss...)
+
+    iteration = state.iter
+    if history !== nothing
+        # Optimisers calls back again after differentiating the winning iterate.
+        if iteration == history.iteration && iteration == last_iteration
+            _reset!(history)
+            return cb(state, loss...)
+        end
+        iteration == 1 && _reset!(history)
+        if state.objective < (history.best === nothing ? Inf : history.best.loss)
+            history.best = _save_collocation_batch(md, p, state.objective)
+        end
+    end
+
+    halt = cb(state, loss...)
+    if halt === false
+        history === nothing || (history.iteration = iteration)
+        if last_iteration === nothing || iteration < last_iteration
+            resample!(p, md; rng = sampling.rng)
+        elseif history !== nothing && history.best !== nothing
+            # Optimisers differentiates the winning weights before the replay callback.
+            for (sym, points) in history.best.points
+                setp(md.metadata[], sym)(p, points)
+            end
+        end
+    else
+        history === nothing || _reset!(history)
+    end
+    return halt
+end
+
+function _pinn_sampling_options(prob, alg, kwargs)
+    alg isa Optimisers.AbstractRule && SciMLBase.allowscallback(alg) || return kwargs
+    md = SciMLBase.problem_type(prob)
+    sys = md.metadata[]
+    sys === nothing && return kwargs
+    sampling = getmetadata(sys, PINNSamplingCallbackCtx, nothing)
+    sampling === nothing && return kwargs
+    options = (; prob.kwargs..., kwargs...)
+    callback = get(options, :callback, Optimization.DEFAULT_CALLBACK)
+    callback isa PINNSamplingRun && return kwargs
+    maxiters = get(options, :maxiters, nothing)
+    iterations = maxiters === nothing ? get(options, :epochs, nothing) : maxiters
+    last_iteration = iterations === nothing ? nothing : round(Int, iterations)
+    history = get(options, :save_best, true) ? PINNSamplingHistory(0, nothing) : nothing
+    return (; kwargs..., callback = PINNSamplingRun(sampling, md, callback, history, last_iteration))
+end
+
+function SciMLBase.solve(prob::PINNOptimizationProblem, args...; kwargs...)
+    alg = isempty(args) || first(args) === nothing ?
+        get(kwargs, :alg, get(prob.kwargs, :alg, nothing)) : first(args)
+    options = _pinn_sampling_options(prob, alg, kwargs)
+    return invoke(SciMLBase.solve, Tuple{OptimizationProblem, Vararg{Any}}, prob, args...; options...)
 end
 
 function default_adtype(md::PINNMetadata)
@@ -504,13 +619,16 @@ _network_precision(::Type{T}, x::AbstractArray{<:AbstractFloat}) where {T} = T.(
 
 Draw new collocation points for every residual block whose training strategy resamples
 (`StochasticTraining` and `QuasiRandomTraining` with `resampling = true`) and store
-them in the parameter object `p` of the compiled problem. Use it in a `solve` callback to
-recover stochastic training:
+them in the parameter object `p` of the compiled problem. For a custom schedule,
+disable automatic refresh on [`PhysicsInformedNN`](@ref) and call `resample!` from
+your callback:
 
 ```julia
+disc = PhysicsInformedNN(chain, strategy; resampling = false)
+prob = discretize(pdesys, disc)
 md = pinn_metadata(prob)
-cb = (state, loss) -> (resample!(state.p, md); false)
-solve(prob, Adam(); callback = cb, maxiters = 1000)
+cb = (state, loss) -> (state.iter % 25 == 0 && resample!(state.p, md); false)
+solve(prob, Adam(); callback = cb, maxiters = 1000, save_best = false)
 ```
 """
 function resample!(p, md::PINNMetadata; rng = md.disc.rng)

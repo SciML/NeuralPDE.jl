@@ -19,7 +19,8 @@ The ODE solver `BNNODE` uses [`ahmc_bayesian_pinn_ode`](@ref) at a lower level.
 PDE systems use [`BayesianPINN`](@ref) with [`ahmc_bayesian_pinn_pde`](@ref): the
 discretizer lowers the `PDESystem` through the same residual `System` as
 [`PhysicsInformedNN`](@ref), and each residual cost becomes a Gaussian likelihood
-over its collocation batch for AdvancedHMC sampling.
+over its collocation batch for AdvancedHMC sampling. Adam warm starts keep this
+shared batch fixed so every chain samples the same likelihood.
 
 Supply per-variable observation matrices through `BayesianPINN(...; dataset = ...)`
 to condition the posterior on measured values. The sampler compares those values
