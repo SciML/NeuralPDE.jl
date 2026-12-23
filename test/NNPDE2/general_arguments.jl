@@ -24,8 +24,8 @@ end
 @testset "shifted boundary argument with only the coordinate domains declared" begin
     # Exact network u(s, t) = 0.7s + 1.1t + 0.3 satisfies `Dx(u(x, y)) = 0.7` and the shifted
     # boundary `u(x, y + 0.25) = 0.7x + 1.1(y + 0.25) + 0.3`. Only `x` and `y` are declared; the
-    # domain of the auxiliary argument `y + 0.25` is synthesized for the discretization only,
-    # whether the caller passes the domains as a vector or as a tuple.
+    # composed argument `y + 0.25` resolves through `y` without an auxiliary domain, whether
+    # the caller passes the domains as a vector or as a tuple.
     @parameters x y
     @variables u(..)
     Dx = Differential(x)
@@ -44,11 +44,11 @@ end
         @named sys = PDESystem(eqs, bcs, domains, [x, y], [u(x, y)])
         @test get_domain(sys) isa T
         for _ in 1:2
-            # Both public entry points synthesize the auxiliary domain.
+            # Both public entry points keep only the declared coordinate domains.
             sdisc = symbolic_discretize(sys, disc)
             local_sys = pinn_metadata(sdisc).pdesys
             @test get_domain(local_sys) isa T
-            @test length(get_domain(local_sys)) == length(saved) + 1
+            @test isequal(get_domain(local_sys), saved)
             prob = discretize(sys, disc)
             blocks = pinn_metadata(prob).blocks
             @test length(blocks) == 2
