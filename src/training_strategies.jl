@@ -81,9 +81,9 @@ end
     StochasticTraining(points; bcs_points = points)
 
 A training strategy that draws `points` uniformly distributed random points in the
-domain of each equation. For PDEs the points are stored as parameters of the generated
-`OptimizationProblem`; call [`resample!`](@ref) from a `solve` callback to draw new points
-during training.
+domain of each equation. For PDEs, `solve` refreshes the collocation points by default with
+Optimisers.jl rules. Set `resampling = false` on [`PhysicsInformedNN`](@ref) to keep the
+initial batch.
 
 ## Positional Arguments
 
@@ -136,7 +136,9 @@ that accelerate the convergence in high dimensional spaces over pure random sequ
 * `bcs_points`: the number of quasi-random points in a sample for boundary conditions
   (by default, it equals `points`),
 * `sampling_alg`: the quasi-Monte Carlo sampling algorithm,
-* `resampling`: whether [`resample!`](@ref) draws a new sample for PDE problems. For the
+* `resampling`: whether PDE collocation points can be refreshed during `solve` with
+  Optimisers.jl rules or by
+  calling [`resample!`](@ref) directly. For the
   ODE solvers, `false` generates `minibatch` samples in advance and selects one of them at
   random on every objective evaluation.
 * `minibatch`: the number of subsets, if `!resampling` (ODE solvers only).
@@ -326,7 +328,7 @@ function sample_points end
 """
     resamples(strategy)
 
-Whether [`resample!`](@ref) draws new collocation points for `strategy`.
+Whether `solve` and [`resample!`](@ref) can draw fresh collocation points for `strategy`.
 """
 resamples(::AbstractTrainingStrategy) = false
 
