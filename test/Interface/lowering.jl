@@ -279,10 +279,30 @@ end
     fprob = discretize(pde_system, fdisc)
     @test eltype(fprob.u0) == Float32
     @test fprob.f(fprob.u0, fprob.p) isa Float32
+    @parameters a b
+    @named param_system = PDESystem(
+        Dxx(u(x, y)) + a * Dyy(u(x, y)) ~ b, bcs, domains, [x, y], [u(x, y)], [a, b];
+        initial_conditions = Dict(a => 1.1)
+    )
+    pprob = discretize(param_system, fdisc; p = [b => 2.1])
+    @test getp(pprob, a)(pprob) === 1.1f0
+    @test getp(pprob, b)(pprob) === 2.1f0
+    @test pprob.f(pprob.u0, pprob.p) isa Float32
     for init in (Lux.initialparameters(Xoshiro(0), chain), ps, [ps])
         nprob = discretize(pde_system, PhysicsInformedNN(chain, GridTraining(0.1); init_params = init))
         @test nprob.u0 == collect(ps)
     end
+    # Fields in another order than the network's
+    nt = Lux.initialparameters(Xoshiro(0), chain)
+    flip(l) = (; bias = l.bias, weight = l.weight)
+    reordered = (; layer_2 = flip(nt.layer_2), layer_1 = flip(nt.layer_1))
+    for init in (reordered, ComponentArrays.ComponentArray(reordered), [reordered])
+        nprob = discretize(pde_system, PhysicsInformedNN(chain, GridTraining(0.1); init_params = init))
+        @test nprob.u0 == collect(ps)
+    end
+    @test_throws "has the fields" discretize(
+        pde_system, PhysicsInformedNN(chain, GridTraining(0.1); init_params = (; nt.layer_1))
+    )
 end
 
 optimization_reactant_loaded = try

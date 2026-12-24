@@ -273,6 +273,9 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
   initializes with the original generator and restores its saved state.
   Generators without a copy method or that reject copying with `ArgumentError` are
   used directly in both calls.
+* `resampling`: whether `solve` refreshes collocation points between iterations for
+  Optimisers.jl rules and a strategy that resamples. Defaults to `true`. Set it to
+  `false` to keep a fixed batch while allowing explicit calls to [`resample!`](@ref).
 * `derivative`: the [`AbstractDerivativeLowering`](@ref) used for `Differential`
   operators. Defaults to [`FiniteDifferenceDerivative`](@ref).
 * `param_estim`: when `true`, the parameters of the `PDESystem` are added to the
@@ -318,13 +321,15 @@ sol = solve(prob, Adam(0.01); maxiters = 1000)
     boundary_policy::Symbol
     integral_alg
     eval_points::Int
+    resampling::Bool
 end
 
 function PhysicsInformedNN(
         chain, strategy::AbstractTrainingStrategy; init_params = nothing,
         rng::AbstractRNG = Random.default_rng(), derivative = FiniteDifferenceDerivative(),
         param_estim::Bool = false, additional_loss = nothing,
-        boundary_policy::Symbol = :penalty, integral_alg = nothing, eval_points::Int = 100
+        boundary_policy::Symbol = :penalty, integral_alg = nothing, eval_points::Int = 100,
+        resampling::Bool = true
     )
     boundary_policy in (:penalty, :constraints) || throw(
         ArgumentError(
@@ -335,7 +340,7 @@ function PhysicsInformedNN(
     chain = chain isa AbstractArray ? map(_to_lux, chain) : _to_lux(chain)
     return PhysicsInformedNN(
         chain, strategy, init_params, rng, derivative, param_estim, additional_loss,
-        boundary_policy, integral_alg, eval_points
+        boundary_policy, integral_alg, eval_points, resampling
     )
 end
 
