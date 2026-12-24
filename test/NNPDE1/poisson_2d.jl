@@ -99,7 +99,7 @@ end
     chain = Chain(Dense(2, 12, σ), Dense(12, 12, σ), Dense(12, 1))
 
     @testset "$(nameof(typeof(strategy)))" for strategy in pde_strategies()
-        disc = PhysicsInformedNN(chain, strategy; rng = Xoshiro(1))
+        disc = PhysicsInformedNN(chain, strategy; rng = Xoshiro(1), resampling = false)
         sys = symbolic_discretize(pde_system, disc)
         @test length(unknowns(sys)) == 1
         @test length(ModelingToolkit.get_costs(sys)) == 5
