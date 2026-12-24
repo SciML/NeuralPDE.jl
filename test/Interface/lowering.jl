@@ -1,7 +1,15 @@
 include(joinpath(@__DIR__, "..", "helpers", "pinn_setup.jl"))
+using Boltz.Layers: PeriodicEmbedding
 using ModelingToolkitBase: get_domain, get_ps, getdefault
+using ModelingToolkitNeuralNets: get_network
 using SymbolicIndexingInterface: getu, getp
 using Zygote, ForwardDiff, Enzyme, LinearAlgebra, Statistics, ADTypes, ComponentArrays
+
+struct CalibrationLayer <: Lux.AbstractLuxLayer end
+Lux.initialstates(::AbstractRNG, ::CalibrationLayer) = (; bias = Float32[0.125])
+(::CalibrationLayer)(x, p, ::NamedTuple{()}) = (x .+ 0.125f0, (;))
+(::CalibrationLayer)(x, p, st::NamedTuple{(:bias,), Tuple{Vector{T}}}) where {T} =
+    (x .+ st.bias, st)
 
 @parameters x y
 @variables u(..)
@@ -232,6 +240,71 @@ end
     @test_throws "has the fields" discretize(
         pde_system, PhysicsInformedNN(chain, GridTraining(0.1); init_params = (; nt.layer_1))
     )
+end
+
+@testset "initialized Lux state and intermediate metadata" begin
+    @parameters s
+    @variables v(..)
+    @named field_system = PDESystem(
+        [v(s) ~ s], [v(0.0) ~ 0.0], [s ∈ Interval(0.0, 1.0)], [s], [v(s)]
+    )
+    chain = Chain(
+        PeriodicEmbedding([1], [2π]),
+        WrappedFunction(x -> (x, nothing)),
+        WrappedFunction(x -> (; data = first(x), mode = :inference)),
+        WrappedFunction(x -> x.data),
+        Dense(2, 1)
+    )
+    ps, st = Lux.setup(Xoshiro(4), chain)
+    prob = discretize(
+        field_system,
+        PhysicsInformedNN(chain, GridTraining(0.25); init_params = ps, rng = Xoshiro(4))
+    )
+    net = only(pinn_metadata(prob).networks)
+    model = get_network(getdefault(net.NN))
+    @test eltype(prob.u0) == Float32
+    @test eltype(model.st.layer_1.k) == Float32
+    @test model.st.layer_1.idxs == st.layer_1.idxs
+    X = Float32[0.25 0.5 0.75]
+    st32 = merge(st, (; layer_1 = merge(st.layer_1, (; k = Float32.(st.layer_1.k)))))
+    @test NeuralPDE.trial_function(net, prob.u0)(X) ≈ first(Lux.apply(chain, X, ps, st32))
+    @test isfinite(prob.f(prob.u0, prob.p))
+    @test prob.f.adtype isa AutoEnzyme
+    g_default = Ref{typeof(prob.u0)}()
+    solve(
+        prob, Adam(0.001); maxiters = 1, callback = function (state, l)
+            g_default[] = copy(state.grad)
+            return false
+        end
+    )
+    @test g_default[] ≈ ForwardDiff.gradient(w -> prob.f(w, prob.p), prob.u0)
+
+    rnn = Chain(RNNCell(1 => 1, identity), WrappedFunction(first))
+    rprob = discretize(field_system, PhysicsInformedNN(rnn, GridTraining(0.25); rng = Xoshiro(5)))
+    rnet = only(pinn_metadata(rprob).networks)
+    rps, rst = Lux.setup(Xoshiro(5), rnn)
+    phi = NeuralPDE.trial_function(rnet, rprob.u0)
+    X64 = Float64.(X)
+    @test phi(X64) ≈ first(Lux.apply(rnn, X64, ComponentArray{Float64}(rps), rst))
+end
+
+@testset "nonperiodic vector state keeps its Lux dispatch" begin
+    @parameters s
+    @variables v(..)
+    @named calibration_system = PDESystem(
+        [v(s) ~ s], [], [s ∈ Interval(0.0, 1.0)], [s], [v(s)]
+    )
+    chain = Chain(CalibrationLayer(), Dense(1 => 1))
+    prob = discretize(
+        calibration_system,
+        PhysicsInformedNN(chain, GridTraining(0.25); init_params = [2.0, 0.125], rng = Xoshiro(1))
+    )
+    net = only(pinn_metadata(prob).networks)
+    model = get_network(getdefault(net.NN))
+    @test model.st.layer_1.bias isa Vector{Float64}
+    phi = NeuralPDE.trial_function(net, prob.u0)
+    @test phi([0.25 1.0]) ≈ [0.875 2.375]
+    @test prob.f(prob.u0, prob.p) ≈ 0.890625
 end
 
 optimization_reactant_loaded = try

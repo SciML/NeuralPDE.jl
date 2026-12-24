@@ -303,9 +303,147 @@ function build_networks(disc::PhysicsInformedNN, v, pdesys, T)
     return networks
 end
 
+@concrete struct FixedStateLayer <: AbstractLuxWrapperLayer{:layer}
+    layer
+    st
+end
+
+LuxCore.initialstates(::AbstractRNG, ::FixedStateLayer) = NamedTuple()
+
+@inline function (l::FixedStateLayer)(x, ps, st)
+    return _apply_fixed_state(l.layer, x, ps, l.st), st
+end
+
+@inline function _apply_fixed_state(layer, x, ps, st)
+    return first(@inline LuxCore.apply(layer, x, ps, st))
+end
+
+# Keep the discarded Lux state out of the differentiated chain computation.
+@inline @generated function _apply_fixed_state(
+        chain::Chain, x, ps, st::NamedTuple{fields}
+    ) where {fields}
+    expr = :x
+    for (i, name) in enumerate(fields)
+        expr = :(_apply_fixed_state(chain[$i], $expr, ps.$name, st.$name))
+    end
+    return expr
+end
+
+struct FixedStateVector{N, T, V} <: AbstractVector{T}
+    values::V
+end
+
+function FixedStateVector{N, T}(values::NTuple{N, T}) where {N, T}
+    return FixedStateVector{N, T, typeof(values)}(values)
+end
+
+# Enzyme needs Float32 state returned by a layer to have no active fields.
+function FixedStateVector{N, Float32}(values::NTuple{N, Float32}) where {N}
+    return FixedStateVector{N, Float32, Val{values}}(Val(values))
+end
+
+Base.size(::FixedStateVector{N}) where {N} = (N,)
+Base.getindex(x::FixedStateVector, i::Int) = x.values[i]
+Base.getindex(::FixedStateVector{N, Float32, Val{values}}, i::Int) where {N, values} = values[i]
+
+function _fixed_state_vector(layer, ::Type{T}, field, x::Vector{<:AbstractFloat}) where {T}
+    return convert(Vector{T}, x)
+end
+
+function _prepare_fixed_state_entry(
+        layer, ::Type{T}, field::Val, value::Vector{<:AbstractFloat}
+    ) where {T}
+    return _fixed_state_vector(layer, T, field, value)
+end
+function _prepare_fixed_state_entry(layer, ::Type{T}, ::Val, value) where {T}
+    return _prepare_fixed_state(layer, T, value)
+end
+
+function _prepare_fixed_state(layer, ::Type{T}, x::Tuple) where {T}
+    return map(v -> _prepare_fixed_state(layer, T, v), x)
+end
+function _prepare_fixed_state(layer, ::Type{T}, x::NamedTuple{names}) where {T, names}
+    values_in_testmode = map(names, values(x)) do name, value
+        if name === :training && value isa Union{Bool, Val{true}, Val{false}}
+            return Val(false)
+        end
+        return _prepare_fixed_state_entry(layer, T, Val(name), value)
+    end
+    return NamedTuple{names}(values_in_testmode)
+end
+function _prepare_fixed_state(
+        layers::NamedTuple{names}, ::Type{T}, x::NamedTuple{names}
+    ) where {T, names}
+    values_in_testmode = map(names) do name
+        return _prepare_fixed_state(getfield(layers, name), T, getfield(x, name))
+    end
+    return NamedTuple{names}(values_in_testmode)
+end
+function _prepare_fixed_state(
+        layer::LuxCore.AbstractLuxContainerLayer{fields}, ::Type{T}, x::NamedTuple{fields}
+    ) where {T, fields}
+    values_in_testmode = map(fields) do field
+        return _prepare_fixed_state(getfield(layer, field), T, getfield(x, field))
+    end
+    return NamedTuple{fields}(values_in_testmode)
+end
+function _prepare_fixed_state(
+        layer::LuxCore.AbstractLuxWrapperLayer{field}, ::Type{T}, x::NamedTuple
+    ) where {T, field}
+    return _prepare_fixed_state(getfield(layer, field), T, x)
+end
+function _prepare_fixed_state(
+        layer::LuxCore.AbstractLuxWrapperLayer{field}, ::Type{T}, x
+    ) where {T, field}
+    return _prepare_fixed_state(getfield(layer, field), T, x)
+end
+function _prepare_fixed_state(
+        layer::LuxCore.AbstractLuxWrapperLayer{field}, ::Type{T}, x::Tuple
+    ) where {T, field}
+    return _prepare_fixed_state(getfield(layer, field), T, x)
+end
+function _prepare_fixed_state(
+        layer::LuxCore.AbstractLuxWrapperLayer{field}, ::Type{T},
+        x::AbstractArray{<:AbstractFloat}
+    ) where {T, field}
+    return _prepare_fixed_state(getfield(layer, field), T, x)
+end
+function _prepare_fixed_state(
+        layer::LuxCore.AbstractLuxWrapperLayer{field}, ::Type{T},
+        x::Vector{<:AbstractFloat}
+    ) where {T, field}
+    return _prepare_fixed_state(getfield(layer, field), T, x)
+end
+function _prepare_fixed_state(layer, ::Type{T}, x::Vector{<:AbstractFloat}) where {T}
+    return _fixed_state_vector(layer, T, nothing, x)
+end
+function _prepare_fixed_state(layer, ::Type{T}, x::AbstractArray{<:AbstractFloat}) where {T}
+    return convert(AbstractArray{T}, x)
+end
+_prepare_fixed_state(layer, ::Type, x) = x
+
+_stateless_state(layer) = NamedTuple()
+_stateless_state(layers::NamedTuple) = map(_stateless_state, layers)
+function _stateless_state(layer::LuxCore.AbstractLuxContainerLayer{fields}) where {fields}
+    return NamedTuple{fields}(map(f -> _stateless_state(getfield(layer, f)), fields))
+end
+function _stateless_state(layer::LuxCore.AbstractLuxWrapperLayer{field}) where {field}
+    return _stateless_state(getfield(layer, field))
+end
+
+# State initialization follows the parameter draws and uses the parameter eltype to avoid
+# mixed precisions in layer evaluation.
+function with_fixed_state(chain, rng, ::Type{T}) where {T}
+    st = LuxCore.initialstates(rng, chain)
+    isequal(st, _stateless_state(chain)) && return chain
+    return FixedStateLayer(chain, _prepare_fixed_state(chain, T, st))
+end
+
 function symbolic_network(chain, name, n_in, nout, T, init, rng)
+    init_params = LuxCore.initialparameters(rng, chain)
     NN, p = SymbolicNeuralNetwork(;
-        chain, n_input = n_in, n_output = nout, rng, eltype = T,
+        chain = with_fixed_state(chain, rng, T), n_input = n_in, n_output = nout, init_params,
+        eltype = T,
         nn_name = Symbol(:NN_, name), nn_p_name = Symbol(:p_, name)
     )
     np = length(getdefault(p))
