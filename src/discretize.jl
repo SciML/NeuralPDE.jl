@@ -361,6 +361,23 @@ function _prepare_fixed_state(
     ) where {T, field}
     return _prepare_fixed_state(getfield(layer, field), T, x)
 end
+function _prepare_fixed_state(
+        layer::LuxCore.AbstractLuxWrapperLayer{field}, ::Type{T}, x::Tuple
+    ) where {T, field}
+    return _prepare_fixed_state(getfield(layer, field), T, x)
+end
+function _prepare_fixed_state(
+        layer::LuxCore.AbstractLuxWrapperLayer{field}, ::Type{T},
+        x::AbstractArray{<:AbstractFloat}
+    ) where {T, field}
+    return _prepare_fixed_state(getfield(layer, field), T, x)
+end
+function _prepare_fixed_state(
+        layer::LuxCore.AbstractLuxWrapperLayer{field}, ::Type{T},
+        x::Vector{<:AbstractFloat}
+    ) where {T, field}
+    return _prepare_fixed_state(getfield(layer, field), T, x)
+end
 function _prepare_fixed_state(layer, ::Type{T}, x::Vector{<:AbstractFloat}) where {T}
     return _fixed_state_vector(layer, T, nothing, x)
 end
