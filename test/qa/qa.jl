@@ -60,11 +60,10 @@ run_qa(
         ),
         # Retain the reviewed Base.mapany, Base.Broadcast.dottable,
         # SymbolicUtils._iszero, and Symbolics.variables calls. ForwardDiff does not
-        # declare its derivative entry points public, and AdvancedHMC has no public
-        # equivalent for constructing a kernel from its public sampler specifications.
+        # declare its derivative entry points public.
         all_qualified_accesses_are_public = (;
             ignore = (
-                :_iszero, :derivative, :dottable, :jacobian, :make_kernel, :mapany,
+                :_iszero, :derivative, :dottable, :jacobian, :mapany,
                 :variables,
             ),
         ),
@@ -76,8 +75,8 @@ run_qa(
         all_explicit_imports_are_public = (;
             ignore = (
                 :AbstractTrainingStrategy, :BPINNstats, :check_no_integrator_callback,
-                :safe_expand, :safe_get_device,
-                :tovar,
+                :safe_expand, :safe_get_device, :tovar,
+                :unique_networks,
             ),
         ),
     ),
