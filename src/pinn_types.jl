@@ -14,15 +14,19 @@ along collocation row `direction`.
 abstract type AbstractDerivativeLowering end
 
 """
-    FiniteDifferenceDerivative()
+    FiniteDifferenceDerivative(; composition = false)
 
 Lower derivatives of trial functions with central finite-difference stencils applied to the
 neural network inputs. Pure derivatives of order one through four use the standard
 central stencils; higher orders and mixed derivatives are built recursively. The step
 size for an `order`-th derivative is `eps(T)^(1 / (2 + order))` where `T` is the element
-type of the network parameters.
+type of the network parameters. Set `composition = true` to differentiate the complete
+composition with respect to independent variables, keeping literal arguments fixed.
 """
-struct FiniteDifferenceDerivative <: AbstractDerivativeLowering end
+struct FiniteDifferenceDerivative <: AbstractDerivativeLowering
+    composition::Bool
+end
+FiniteDifferenceDerivative(; composition = false) = FiniteDifferenceDerivative(composition)
 
 """
     EnzymeForwardDerivative()
