@@ -1,10 +1,9 @@
-using Test 
-using .NeuralPDE
+using Test
+using NeuralPDE
 using Lux
 using Random
 using ComponentArrays
 using ModelingToolkit
-using OptimizationProblems
 import ModelingToolkit: Interval
 
 
@@ -12,7 +11,6 @@ import ModelingToolkit: Interval
     @testset "PIPN Construction" begin
         chain = Lux.Chain(Lux.Dense(2 => 16, tanh), Lux.Dense(16 => 1))
         pipn = PIPN(chain)
-        println("we have passed this point")
         @test pipn isa PIPN
         @test pipn.shared_mlp1 isa Lux.Chain
         @test pipn.shared_mlp2 isa Lux.Chain
@@ -24,7 +22,6 @@ import ModelingToolkit: Interval
         chain = Lux.Chain(Lux.Dense(2 => 16, tanh), Lux.Dense(16 => 1))
         pipn = PIPN(chain)
         x = rand(Float32, 2, 100)
-        println("Test input size: ", size(x))
         ps, st = init_pipn_params(pipn)
         y, _ = pipn(x, ps, st)
         @test size(y) == (1, 100)

@@ -1,7 +1,7 @@
 """
 ???
 """
-struct LogOptions 
+struct LogOptions
     log_frequency::Int64
     # TODO: add in an option for saving plots in the log. this is currently not done because the type of plot is dependent on the PDESystem
     #       possible solution: pass in a plot function?
@@ -677,19 +677,19 @@ function PIPN(chain, strategy = GridTraining(0.1);
         self_increment = true
     end
 
-    PIPN(shared_mlp1, shared_mlp2, after_pool_mlp, final_layer, 
+    PIPN(shared_mlp1, shared_mlp2, after_pool_mlp, final_layer,
          strategy, init_params, param_estim, additional_loss, adaptive_loss,
          logger, log_options, iteration, self_increment, kwargs)
 end
 
-function (model::PIPN)(x, ps, st::NamedTuple)    
-    point_features, st1 = Lux.apply(model.shared_mlp1, x, ps.shared_mlp1, st.shared_mlp1)    
-    point_features, st2 = Lux.apply(model.shared_mlp2, point_features, ps.shared_mlp2, st.shared_mlp2)    
-    global_feature = aggregate_global_feature(point_features)    
-    global_feature_repeated = repeat(global_feature, 1, size(point_features, 2))    
-    combined_features = vcat(point_features, global_feature_repeated)    
-    combined_features, st3 = Lux.apply(model.after_pool_mlp, combined_features, ps.after_pool_mlp, st.after_pool_mlp)    
-    output, st4 = Lux.apply(model.final_layer, combined_features, ps.final_layer, st.final_layer)    
+function (model::PIPN)(x, ps, st::NamedTuple)
+    point_features, st1 = Lux.apply(model.shared_mlp1, x, ps.shared_mlp1, st.shared_mlp1)
+    point_features, st2 = Lux.apply(model.shared_mlp2, point_features, ps.shared_mlp2, st.shared_mlp2)
+    global_feature = aggregate_global_feature(point_features)
+    global_feature_repeated = repeat(global_feature, 1, size(point_features, 2))
+    combined_features = vcat(point_features, global_feature_repeated)
+    combined_features, st3 = Lux.apply(model.after_pool_mlp, combined_features, ps.after_pool_mlp, st.after_pool_mlp)
+    output, st4 = Lux.apply(model.final_layer, combined_features, ps.final_layer, st.final_layer)
     return output, (shared_mlp1=st1, shared_mlp2=st2, after_pool_mlp=st3, final_layer=st4)
 end
 
