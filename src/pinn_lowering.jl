@@ -26,6 +26,7 @@ _literal(x::Real, ::Type{T}) where {T} = T(x)
 _literal(x, ::Type{T}) where {T} = x
 
 _isarray(ex) = ex isa Symbolics.Arr || (ex isa SymbolicUtils.BasicSymbolic && SymbolicUtils.symtype(ex) <: AbstractArray)
+_bop(op, a, b) = (_isarray(a) || _isarray(b)) ? Base.broadcast(op, a, b) : op(a, b)
 
 """
     lower(ex, ctx::LoweringContext, shift)
@@ -56,6 +57,9 @@ function lower(ex, ctx::LoweringContext, shift)
     end
     args = map(a -> lower(a, ctx, shift), arguments(ex))
     if any(_isarray, args)
+        if (op === (+) || op === (*)) && length(args) > 2
+            return foldl((a, b) -> Base.broadcast(op, a, b), args)
+        end
         return Base.broadcast(op, args...)
     end
     return op(args...)
@@ -126,13 +130,29 @@ function lower_derivative(
     e[direction] = one(T)
     L(k) = lower(inner, ctx, shift .+ (k * ε) .* e)
     if order == 1
-        return (L(1) .- L(-1)) ./ (2ε)
+        return _bop(/, _bop(-, L(1), L(-1)), 2ε)
     elseif order == 2
-        return (L(1) .+ L(-1) .- 2 .* L(0)) ./ ε^2
+        return _bop(/, _bop(-, _bop(+, L(1), L(-1)), _bop(*, 2, L(0))), ε^2)
     elseif order == 3
-        return (L(2) .- 2 .* L(1) .+ 2 .* L(-1) .- L(-2)) ./ (2ε^3)
+        return _bop(
+            /,
+            _bop(-, _bop(+, _bop(-, L(2), _bop(*, 2, L(1))), _bop(*, 2, L(-1))), L(-2)),
+            2ε^3
+        )
     else
-        return (L(2) .- 4 .* L(1) .+ 6 .* L(0) .- 4 .* L(-1) .+ L(-2)) ./ ε^4
+        return _bop(
+            /,
+            _bop(
+                +,
+                _bop(
+                    -,
+                    _bop(+, _bop(-, L(2), _bop(*, 4, L(1))), _bop(*, 6, L(0))),
+                    _bop(*, 4, L(-1))
+                ),
+                L(-2)
+            ),
+            ε^4
+        )
     end
 end
 
