@@ -208,6 +208,8 @@ Other keyword arguments match [`PhysicsInformedNN`](@ref). Bayesian sampling req
 struct BayesianPINN <: PDEBase.AbstractOptimizationSystemDiscretization
     pinn::PhysicsInformedNN
     dataset::Any
+
+    BayesianPINN(pinn::PhysicsInformedNN, dataset) = new(pinn, dataset)
 end
 
 function Base.getproperty(bpinn::BayesianPINN, name::Symbol)
