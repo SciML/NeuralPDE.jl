@@ -253,6 +253,51 @@ Random.rand(rng::LiveMatrixRNG, ::Type{Float32}, m::Int, n::Int) = rand(rng.inne
     @test all(isfinite, points)
 end
 
+struct ErrorCopyRNG <: AbstractRNG
+    inner::Xoshiro
+end
+
+Base.copy(::ErrorCopyRNG) = error("copy unsupported")
+Random.rand(rng::ErrorCopyRNG, ::Type{Float64}, m::Int, n::Int) = rand(rng.inner, Float64, m, n)
+
+@testset "symbolic initialization accepts an RNG rejecting copy with ErrorException" begin
+    rng = ErrorCopyRNG(Xoshiro(5))
+    reference = Xoshiro(5)
+    layer = Dense(2, 1; use_bias = false, init_weight = (r, m, n) -> rand(r, Float64, m, n))
+    d = PhysicsInformedNN(layer, GridTraining(0.5); rng)
+    sys = symbolic_discretize(pde_system, d)
+    @test getdefault(only(pinn_metadata(sys).networks).θ) ==
+        vec(rand(reference, Float64, 1, 2))
+    @test rng.inner == reference
+
+    direct_rng = ErrorCopyRNG(Xoshiro(5))
+    direct_reference = Xoshiro(5)
+    direct = PhysicsInformedNN(layer, GridTraining(0.5); rng = direct_rng)
+    p = discretize(pde_system, direct)
+    @test p.u0 == vec(rand(direct_reference, Float64, 1, 2))
+    @test direct_rng.inner == direct_reference
+end
+
+struct CrossTypeSnapshotRNG <: AbstractRNG
+    source::Xoshiro
+end
+
+Base.copy(rng::CrossTypeSnapshotRNG) = copy(rng.source)
+Random.rand(rng::CrossTypeSnapshotRNG, ::Type{Float64}, m::Int, n::Int) =
+    rand(rng.source, Float64, m, n)
+
+@testset "symbolic initialization uses the original RNG when its snapshot type differs" begin
+    typed_handle_init(rng::CrossTypeSnapshotRNG, m, n) = rand(rng, Float64, m, n)
+    rng = CrossTypeSnapshotRNG(Xoshiro(7))
+    reference = Xoshiro(7)
+    layer = Dense(2, 1; use_bias = false, init_weight = typed_handle_init)
+    d = PhysicsInformedNN(layer, GridTraining(0.5); rng)
+    sys = symbolic_discretize(pde_system, d)
+    @test getdefault(only(pinn_metadata(sys).networks).θ) ==
+        vec(rand(reference, Float64, 1, 2))
+    @test rng.source == reference
+end
+
 @testset "cost weights and quadrature weights" begin
     wprob = discretize(pde_system, disc; weights = [1.0, 10.0, 10.0, 10.0, 10.0])
     costs = [mean(abs2, getu(prob, b.residual)(prob)) for b in md.blocks]
