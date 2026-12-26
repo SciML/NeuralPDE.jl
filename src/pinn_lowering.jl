@@ -3,18 +3,18 @@
 # collocation matrix, dependent variables become batched network evaluations and scalar
 # operations are broadcast, so the representation size is independent of `n`.
 
-struct LoweringContext{X, I, G, N, P, D, T, E}
-    xs::X                 # collocation matrix parameter (d × n) or `nothing`
-    iv_index::I           # free independent variable => row of `xs`
-    iv_global::G          # every independent variable => index into the shift vector
-    networks::N           # depvar operation => TrialNetwork
-    params::P             # PDESystem parameter => symbolic used in the System
-    derivative::D
+struct LoweringContext
+    xs::Any                           # collocation matrix parameter (d × n) or `nothing`
+    iv_index::Dict{Any, Int}          # free independent variable => row of `xs`
+    iv_global::Dict{Any, Int}         # every independent variable => index into the shift vector
+    networks::Dict{Any, TrialNetwork} # depvar operation => TrialNetwork
+    params::Dict{Any, Any}            # PDESystem parameter => symbolic used in the System
+    derivative::AbstractDerivativeLowering
     npoints::Int
-    eltype::Type{T}
-    integral_alg::E       # fixed-node rule for `Integral` terms
-    extras::Vector{Any}   # parameters created by integral lowering (qf, ξ, w)
-    tag::Symbol           # block tag used to name created parameters
+    eltype::Type
+    integral_alg::Any                 # fixed-node rule for `Integral` terms
+    extras::Vector{Any}               # parameters created by integral lowering (qf, ξ, w)
+    tag::Symbol                       # block tag used to name created parameters
 end
 
 _isnumber(ex) = ex isa Number || (ex isa SymbolicUtils.BasicSymbolic && SymbolicUtils.isconst(ex))
@@ -194,7 +194,7 @@ The declared signatures of `get_dvs(pdesys)` are used as the argument slots, not
 overwrite the pin mapping for `u(t, 0)`.
 """
 function pinned_values(bcs, pdesys)
-    pinned = Dict(unwrap(x) => Set{Float64}() for x in get_ivs(pdesys))
+    pinned = Dict{Any, Set{Float64}}(unwrap(x) => Set{Float64}() for x in get_ivs(pdesys))
     declared = Dict(
         unwrap(operation(dv)) => Any[unwrap(a) for a in arguments(dv)]
             for dv in get_dvs(pdesys)

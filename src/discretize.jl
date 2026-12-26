@@ -34,16 +34,16 @@ The discrete space of a `PhysicsInformedNN` discretization: the variable map of 
 system, the trial networks, the symbols standing in for the `PDESystem` parameters and
 the boundary-pinned coordinate values.
 """
-struct CollocationSpace{V, I, N, P, S, Q, D, T, B} <: PDEBase.AbstractDiscreteSpace
-    varmap::V
-    ivs::I
-    networks::N
-    netmap::P
-    ps::S
-    param_syms::Q
-    pinned::D
-    eltype::Type{T}
-    dom_bounds::B
+struct CollocationSpace <: PDEBase.AbstractDiscreteSpace
+    varmap::Any
+    ivs::Any
+    networks::Vector{TrialNetwork}
+    netmap::Dict{Any, TrialNetwork}
+    ps::Any
+    param_syms::Dict{Any, Any}
+    pinned::Dict{Any, Set{Float64}}
+    eltype::Type
+    dom_bounds::Dict{Any, Any}
 end
 
 mutable struct PINNState <: PDEBase.AbstractDiscretizationState
@@ -57,7 +57,7 @@ function PDEBase.construct_discrete_space(
     )
     T = _param_eltype(disc)
     networks = build_networks(disc, v, pdesys, T)
-    netmap = Dict(net.depvar => net for net in networks)
+    netmap = Dict{Any, TrialNetwork}(net.depvar => net for net in networks)
     ps = _pdesys_params(pdesys)
     param_syms = if disc.param_estim
         Dict{Any, Any}(unwrap(p) => tovar(p) for p in ps)
@@ -303,7 +303,9 @@ function build_networks(disc::PhysicsInformedNN, v, pdesys, T)
     return networks
 end
 
-function symbolic_network(chain, name, n_in, nout, T, init, rng)
+function symbolic_network(
+        @nospecialize(chain), name, n_in, nout, T, @nospecialize(init), @nospecialize(rng)
+    )
     NN, p = SymbolicNeuralNetwork(;
         chain, n_input = n_in, n_output = nout, rng, eltype = T,
         nn_name = Symbol(:NN_, name), nn_p_name = Symbol(:p_, name)
@@ -355,8 +357,8 @@ function residual_block(eq, kind, index, s::CollocationSpace, derivative, disc)
     else
         nothing
     end
-    iv_index = Dict(unwrap(x) => i for (i, x) in enumerate(ivs))
-    iv_global = Dict(unwrap(x) => i for (i, x) in enumerate(s.ivs))
+    iv_index = Dict{Any, Int}(unwrap(x) => i for (i, x) in enumerate(ivs))
+    iv_global = Dict{Any, Int}(unwrap(x) => i for (i, x) in enumerate(s.ivs))
     extras = Any[]
     ctx = LoweringContext(
         xs === nothing ? nothing : unwrap(xs), iv_index, iv_global, s.netmap,
