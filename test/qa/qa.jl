@@ -60,11 +60,13 @@ run_qa(
         ),
         # Retain the reviewed Base.mapany, Base.Broadcast.dottable,
         # SymbolicUtils._iszero, and Symbolics.variables calls. ForwardDiff does not
-        # declare its derivative entry points public.
+        # declare its derivative entry points public. The PINOODE extension helpers
+        # remain internal to the NeuralPDE package boundary.
         all_qualified_accesses_are_public = (;
             ignore = (
-                :_iszero, :derivative, :dottable, :jacobian, :mapany,
-                :variables,
+                :_iszero, :_pino_interp, :_pino_validate_dims, :derivative, :dfdx,
+                :dottable, :get_trainset, :initial_condition_loss, :jacobian, :mapany,
+                :physics_loss, :variables,
             ),
         ),
         # ExplicitImports scans extensions as separate modules, although these
