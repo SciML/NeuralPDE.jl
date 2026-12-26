@@ -353,6 +353,10 @@ end
         resample!(prob)
         return [copy(getp(prob, b.xs)(prob)) for b in pinn_metadata(prob).blocks]
     end
+    function auto_resampled(prob)
+        solve(prob, Adam(0.01); maxiters = 2, save_best = false)
+        return [copy(getp(prob, b.xs)(prob)) for b in pinn_metadata(prob).blocks]
+    end
     function initial(prob)
         pmd = pinn_metadata(prob)
         op = NeuralPDE.operating_point(pmd, pmd.disc.rng)
@@ -363,7 +367,7 @@ end
         probs = [discretize(pde_system, cdisc) for _ in 1:4]
         return sort(run(draw, probs); by = x -> first(first(x))), cdisc.rng
     end
-    for draw in (resampled, initial)
+    for draw in (resampled, auto_resampled, initial)
         @test batches(draw, concurrent) == batches(draw, serial)
     end
 end

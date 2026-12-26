@@ -272,6 +272,9 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
   initialization and stochastic collocation streams. `RandomDevice` seeds two `Xoshiro`
   generators. Other generators are used directly for network initialization and
   stochastic collocation. Network initialization advances the supplied generator.
+* `resampling`: whether `solve` refreshes collocation points between iterations for
+  Optimisers.jl rules and a strategy that resamples. Defaults to `true`. Set it to
+  `false` to keep a fixed batch while allowing explicit calls to [`resample!`](@ref).
 * `derivative`: the [`AbstractDerivativeLowering`](@ref) used for `Differential`
   operators. Defaults to [`FiniteDifferenceDerivative`](@ref).
 * `param_estim`: when `true`, the parameters of the `PDESystem` are added to the
@@ -331,6 +334,7 @@ sol = solve(prob, Adam(0.01); maxiters = 1000)
     boundary_policy::Symbol
     integral_alg
     eval_points::Int
+    resampling::Bool
 end
 
 function PhysicsInformedNN(chain, strategy::AbstractTrainingStrategy; kwargs...)
@@ -341,7 +345,8 @@ function _physics_informed_nn(
         own_rng::Bool, chain, strategy::AbstractTrainingStrategy; init_params = nothing,
         rng::AbstractRNG = Random.default_rng(), derivative = FiniteDifferenceDerivative(),
         param_estim::Bool = false, additional_loss = nothing,
-        boundary_policy::Symbol = :penalty, integral_alg = nothing, eval_points::Int = 100
+        boundary_policy::Symbol = :penalty, integral_alg = nothing, eval_points::Int = 100,
+        resampling::Bool = true
     )
     boundary_policy in (:penalty, :constraints) || throw(
         ArgumentError(
@@ -354,7 +359,7 @@ function _physics_informed_nn(
     sampling_rng = init_rng === nothing ? rng : _owned_rng(rng)
     return PhysicsInformedNN(
         chain, strategy, init_params, sampling_rng, init_rng, ReentrantLock(), derivative,
-        param_estim, additional_loss, boundary_policy, integral_alg, eval_points
+        param_estim, additional_loss, boundary_policy, integral_alg, eval_points, resampling
     )
 end
 

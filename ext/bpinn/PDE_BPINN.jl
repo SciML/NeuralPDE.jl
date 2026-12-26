@@ -367,8 +367,9 @@ matching the system independent variables in order.
   between 1 and `draw_samples` (default a third of `draw_samples`, at least 1).
 * `pretrain_iters`: Adam steps on the `OptimizationProblem` objective before each
   HMC chain (default `500` for forward problems, `0` when `param_estim = true`).
-  Set to `0` to sample directly from the network initialization. The objective
-  contains physics/BC residuals, not the data likelihood or priors. Inverse problems
+  Set to `0` to sample directly from the network initialization. Warm starts keep
+  the collocation batch shared by the HMC chains fixed. The objective contains
+  physics/BC residuals, not the data likelihood or priors. Inverse problems
   default to a cold start. With explicit pretraining, Adam updates only the network
   weights, and the estimated PDE parameters stay at the starting values selected by
   the `param` initialization rule.
@@ -456,6 +457,14 @@ function NeuralPDE.ahmc_bayesian_pinn_pde(
         ]
     else
         ()
+    end
+    if pretrain_iters > 0 && pinn.resampling
+        # Warm starts share their collocation parameters with the HMC likelihood.
+        pinn = PhysicsInformedNN(
+            pinn.chain, pinn.strategy, pinn.init_params, pinn.rng, pinn.init_rng,
+            pinn.rng_lock, pinn.derivative, pinn.param_estim, pinn.additional_loss,
+            pinn.boundary_policy, pinn.integral_alg, pinn.eval_points, false
+        )
     end
     prob = SciMLBase.discretize(pde_system, pinn; adtype = AutoForwardDiff(), p)
     md = pinn_metadata(prob)
