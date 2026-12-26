@@ -205,9 +205,11 @@ Other keyword arguments match [`PhysicsInformedNN`](@ref). Bayesian sampling req
     `ahmc_bayesian_pinn_pde` requires `AdvancedHMC`, `MCMCChains`, and
     `LogDensityProblems` to be loaded before it can be used.
 """
-@concrete struct BayesianPINN <: PDEBase.AbstractOptimizationSystemDiscretization
-    pinn <: PhysicsInformedNN
-    dataset
+struct BayesianPINN <: PDEBase.AbstractOptimizationSystemDiscretization
+    pinn::PhysicsInformedNN
+    dataset::Any
+
+    BayesianPINN(pinn::PhysicsInformedNN, dataset) = new(pinn, dataset)
 end
 
 function Base.getproperty(bpinn::BayesianPINN, name::Symbol)

@@ -8,7 +8,7 @@ using Lux: Chain, Dense
     Random.seed!(2026)
 
     @named pde_system = PDESystem(
-        Differential(x)(u(x)) ~ 1.0,
+        (Differential(x)^2)(u(x)) ~ 1.0,
         [u(0.0) ~ 0.0],
         [x ∈ Interval(0.0, 1.0)],
         [x],

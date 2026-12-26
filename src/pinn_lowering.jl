@@ -3,18 +3,18 @@
 # collocation matrix, dependent variables become batched network evaluations and scalar
 # operations are broadcast, so the representation size is independent of `n`.
 
-struct LoweringContext{X, I, G, N, P, D, T, E}
-    xs::X                 # collocation matrix parameter (d × n) or `nothing`
-    iv_index::I           # free independent variable => row of `xs`
-    iv_global::G          # every independent variable => index into the shift vector
-    networks::N           # depvar operation => TrialNetwork
-    params::P             # PDESystem parameter => symbolic used in the System
-    derivative::D
+struct LoweringContext
+    xs::Any                           # collocation matrix parameter (d × n) or `nothing`
+    iv_index::Dict{Any, Int}          # free independent variable => row of `xs`
+    iv_global::Dict{Any, Int}         # every independent variable => index into the shift vector
+    networks::Dict{Any, TrialNetwork} # depvar operation => TrialNetwork
+    params::Dict{Any, Any}            # PDESystem parameter => symbolic used in the System
+    derivative::AbstractDerivativeLowering
     npoints::Int
-    eltype::Type{T}
-    integral_alg::E       # fixed-node rule for `Integral` terms
-    extras::Vector{Any}   # parameters created by integral lowering (qf, ξ, w)
-    tag::Symbol           # block tag used to name created parameters
+    eltype::Type
+    integral_alg::Any                 # fixed-node rule for `Integral` terms
+    extras::Vector{Any}               # parameters created by integral lowering (qf, ξ, w)
+    tag::Symbol                       # block tag used to name created parameters
 end
 
 _isnumber(ex) = ex isa Number || (ex isa SymbolicUtils.BasicSymbolic && SymbolicUtils.isconst(ex))
@@ -26,6 +26,7 @@ _literal(x::Real, ::Type{T}) where {T} = T(x)
 _literal(x, ::Type{T}) where {T} = x
 
 _isarray(ex) = ex isa Symbolics.Arr || (ex isa SymbolicUtils.BasicSymbolic && SymbolicUtils.symtype(ex) <: AbstractArray)
+_bop(op, a, b) = (_isarray(a) || _isarray(b)) ? Base.broadcast(op, a, b) : op(a, b)
 
 """
     lower(ex, ctx::LoweringContext, shift)
@@ -56,6 +57,9 @@ function lower(ex, ctx::LoweringContext, shift)
     end
     args = map(a -> lower(a, ctx, shift), arguments(ex))
     if any(_isarray, args)
+        if (op === (+) || op === (*)) && length(args) > 2
+            return foldl((a, b) -> Base.broadcast(op, a, b), args)
+        end
         return Base.broadcast(op, args...)
     end
     return op(args...)
@@ -126,13 +130,29 @@ function lower_derivative(
     e[direction] = one(T)
     L(k) = lower(inner, ctx, shift .+ (k * ε) .* e)
     if order == 1
-        return (L(1) .- L(-1)) ./ (2ε)
+        return _bop(/, _bop(-, L(1), L(-1)), 2ε)
     elseif order == 2
-        return (L(1) .+ L(-1) .- 2 .* L(0)) ./ ε^2
+        return _bop(/, _bop(-, _bop(+, L(1), L(-1)), _bop(*, 2, L(0))), ε^2)
     elseif order == 3
-        return (L(2) .- 2 .* L(1) .+ 2 .* L(-1) .- L(-2)) ./ (2ε^3)
+        return _bop(
+            /,
+            _bop(-, _bop(+, _bop(-, L(2), _bop(*, 2, L(1))), _bop(*, 2, L(-1))), L(-2)),
+            2ε^3
+        )
     else
-        return (L(2) .- 4 .* L(1) .+ 6 .* L(0) .- 4 .* L(-1) .+ L(-2)) ./ ε^4
+        return _bop(
+            /,
+            _bop(
+                +,
+                _bop(
+                    -,
+                    _bop(+, _bop(-, L(2), _bop(*, 4, L(1))), _bop(*, 6, L(0))),
+                    _bop(*, 4, L(-1))
+                ),
+                L(-2)
+            ),
+            ε^4
+        )
     end
 end
 
@@ -194,7 +214,7 @@ The declared signatures of `get_dvs(pdesys)` are used as the argument slots, not
 overwrite the pin mapping for `u(t, 0)`.
 """
 function pinned_values(bcs, pdesys)
-    pinned = Dict(unwrap(x) => Set{Float64}() for x in get_ivs(pdesys))
+    pinned = Dict{Any, Set{Float64}}(unwrap(x) => Set{Float64}() for x in get_ivs(pdesys))
     declared = Dict(
         unwrap(operation(dv)) => Any[unwrap(a) for a in arguments(dv)]
             for dv in get_dvs(pdesys)

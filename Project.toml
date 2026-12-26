@@ -26,7 +26,6 @@ ModelingToolkit = "961ee093-0014-501f-94e3-6117800e7a78"
 ModelingToolkitBase = "7771a370-6774-4173-bd38-47e70ca0b839"
 ModelingToolkitNeuralNets = "f162e290-f571-43a6-83d9-22ecc16da15f"
 MonteCarloMeasurements = "0987c9cc-fe09-11e8-30f0-b96dd679fdca"
-NeuralOperators = "ea5c82af-86e5-48da-8ee1-382d6ad7af4b"
 Optimisers = "3bd65402-5787-11e9-1adc-39752487f4e2"
 Optimization = "7f7a1694-90dd-40f0-9382-eb1efda571ba"
 OptimizationOptimisers = "42dfb2eb-d2b4-4451-abcd-913932933ac1"
@@ -36,7 +35,6 @@ Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 QuasiMonteCarlo = "8a4e6c94-4038-4cdc-81c3-7e6ffdb2a71b"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 RecursiveArrayTools = "731186ca-8d62-57ce-b412-fbd966d074cd"
-RuntimeGeneratedFunctions = "7e49a35a-f44a-4d26-94aa-eba1b4ca6b47"
 SciMLBase = "0bca4576-84f4-4d90-8ffe-ffa030f20462"
 SciMLLogging = "a6db7da4-7206-11f0-1eab-35f2a5dbe1d1"
 SciMLPublic = "431bcebd-1456-4ced-9d72-93c2757fff0b"
@@ -51,10 +49,12 @@ Zygote = "e88e6eb3-aa80-5325-afca-941959d7151f"
 AdvancedHMC = "0bf59076-c3b1-5ca4-86bd-e02cd72cde3d"
 LogDensityProblems = "6fdf6af0-433a-55f7-b3ed-c6c6e0b8df7c"
 MCMCChains = "c7f686f2-ff18-58e9-bc7b-31028e88f75d"
+NeuralOperators = "ea5c82af-86e5-48da-8ee1-382d6ad7af4b"
 OptimizationReactant = "b4ab1876-06ab-4488-8836-d3361eb886f2"
 
 [extensions]
 NeuralPDEBPINNExt = ["AdvancedHMC", "LogDensityProblems", "MCMCChains"]
+NeuralPDENeuralOperatorsExt = "NeuralOperators"
 NeuralPDEOptimizationReactantExt = ["OptimizationReactant"]
 
 [compat]
@@ -108,7 +108,6 @@ Printf = "1.10"
 QuasiMonteCarlo = "0.3.5, 0.4, 0.5"
 Random = "1.10"
 RecursiveArrayTools = "4.3.1"
-RuntimeGeneratedFunctions = "0.5.19"
 SafeTestsets = "0.1"
 SciMLBase = "3.54"
 SciMLLogging = "2"
@@ -140,6 +139,7 @@ LuxCUDA = "d0bbae9a-e099-4d5b-a835-1c6931763bda"
 LuxCore = "bb33d45b-7691-41d6-9220-0943567d0623"
 LuxLib = "82251201-b29d-42c6-8e01-566dec8acb11"
 MCMCChains = "c7f686f2-ff18-58e9-bc7b-31028e88f75d"
+NeuralOperators = "ea5c82af-86e5-48da-8ee1-382d6ad7af4b"
 Optim = "429524aa-4258-5aef-a3af-852621145aeb"
 OptimizationIpopt = "43fad042-7963-4b32-ab19-e2a4f9a67124"
 OptimizationOptimJL = "36348300-93cb-4f02-beb5-3c3902f8871e"
@@ -152,4 +152,4 @@ StochasticDiffEq = "789caeaf-c7a9-5a7d-9973-96adeb23e2a0"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["AdvancedHMC", "Boltz", "CUDA", "DiffEqNoiseProcess", "Flux", "InteractiveUtils", "JLArrays", "LineSearches", "LogDensityProblems", "Logging", "LuxCUDA", "LuxCore", "LuxLib", "MCMCChains", "Optim", "OptimizationIpopt", "OptimizationOptimJL", "OrdinaryDiffEq", "SafeTestsets", "SciMLTesting", "StableRNGs", "StochasticDiffEq", "Test"]
+test = ["AdvancedHMC", "Boltz", "CUDA", "DiffEqNoiseProcess", "Flux", "InteractiveUtils", "JLArrays", "LineSearches", "LogDensityProblems", "Logging", "LuxCUDA", "LuxCore", "LuxLib", "MCMCChains", "NeuralOperators", "Optim", "OptimizationIpopt", "OptimizationOptimJL", "OrdinaryDiffEq", "SafeTestsets", "SciMLTesting", "StableRNGs", "StochasticDiffEq", "Test"]

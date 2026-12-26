@@ -305,16 +305,16 @@ prob = discretize(pdesys, disc)
 sol = solve(prob, Adam(0.01); maxiters = 1000)
 ```
 """
-@concrete struct PhysicsInformedNN <: PDEBase.AbstractOptimizationSystemDiscretization
-    chain
-    strategy <: AbstractTrainingStrategy
-    init_params
-    rng <: AbstractRNG
-    derivative <: AbstractDerivativeLowering
+struct PhysicsInformedNN <: PDEBase.AbstractOptimizationSystemDiscretization
+    chain::Any
+    strategy::AbstractTrainingStrategy
+    init_params::Any
+    rng::AbstractRNG
+    derivative::AbstractDerivativeLowering
     param_estim::Bool
-    additional_loss
+    additional_loss::Any
     boundary_policy::Symbol
-    integral_alg
+    integral_alg::Any
     eval_points::Int
     resampling::Bool
 end
@@ -406,26 +406,23 @@ The symbolic neural network representing one dependent variable.
 * `expanded`: the packed call (`u(t, x[1], …)`), or `nothing` when `groups` is
   `nothing`.
 """
-struct TrialNetwork{D, A, N, P, C, G, O, E}
-    depvar::D
-    args::A
-    NN::N
-    θ::P
+struct TrialNetwork
+    depvar::Any
+    args::Any
+    NN::Any
+    θ::Any
     output::Int
     noutputs::Int
-    chain::C
-    groups::G
-    original::O
-    expanded::E
+    chain::Any
+    groups::Any
+    original::Any
+    expanded::Any
 
     function TrialNetwork(
             depvar, args, NN, θ, output::Int, noutputs::Int, chain,
             groups = nothing, original = nothing, expanded = nothing
         )
-        return new{
-            typeof(depvar), typeof(args), typeof(NN), typeof(θ), typeof(chain),
-            typeof(groups), typeof(original), typeof(expanded),
-        }(depvar, args, NN, θ, output, noutputs, chain, groups, original, expanded)
+        return new(depvar, args, NN, θ, output, noutputs, chain, groups, original, expanded)
     end
 end
 
@@ -454,17 +451,17 @@ of collocation points.
 * `extra_params`: non-tunable parameters created while lowering `Integral` terms
   (the `QuadratureIntegrand` callable, quadrature nodes and weights of each integral).
 """
-struct ResidualBlock{E, I, B, X, W, R}
-    eq::E
+struct ResidualBlock
+    eq::Any
     kind::Symbol
-    ivs::I
+    ivs::Any
     ivpos::Vector{Int}
-    bounds::B
+    bounds::Any
     pinned::Vector{Set{Float64}}
-    xs::X
-    w::W
+    xs::Any
+    w::Any
     npoints::Int
-    residual::R
+    residual::Any
     extra_params::Vector{Any}
 end
 
@@ -486,15 +483,15 @@ the `OptimizationSolution` into a `PDENoTimeSolution`.
 * `eval_grid`: `Dict` from independent variable to its evaluation grid.
 * `metadata`: a `Ref` holding the compiled `System`, filled by `discretize`.
 """
-struct PINNMetadata{P, D, V, N, S, G} <:
+struct PINNMetadata <:
     SciMLBase.AbstractDiscretizationMetadata{Val{false}()}
-    pdesys::P
-    disc::D
-    varmap::V
-    networks::N
+    pdesys::PDESystem
+    disc::PhysicsInformedNN
+    varmap::Any
+    networks::Vector{TrialNetwork}
     blocks::Vector{ResidualBlock}
-    ps::S
-    eval_grid::G
+    ps::Any
+    eval_grid::Any
     metadata::Ref{Any}
 end
 

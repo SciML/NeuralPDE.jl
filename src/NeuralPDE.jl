@@ -15,7 +15,6 @@ using Functors: Functors, fmap
 using Integrals: Integrals, CubatureJLh, GaussLegendre, QuadGKJL
 using Lux: Lux, Chain, Dense, StatefulLuxLayer
 using Lux: FromFluxAdaptor, recursive_eltype
-using NeuralOperators: DeepONet
 using LuxCore: LuxCore, AbstractLuxContainerLayer, AbstractLuxLayer, AbstractLuxWrapperLayer
 using MLDataDevices: CPUDevice, get_device
 using ModelingToolkitNeuralNets: ModelingToolkitNeuralNets, SymbolicNeuralNetwork
@@ -26,7 +25,6 @@ using PDEBase: PDEBase
 using Printf: @sprintf
 using Random: Random, AbstractRNG
 using RecursiveArrayTools: DiffEqArray
-using RuntimeGeneratedFunctions: RuntimeGeneratedFunctions
 using SciMLBase: SciMLBase, BatchIntegralFunction, DAEProblem, IntegralProblem,
     NoiseProblem, ODEFunction, ODEInputFunction, ODEProblem, ODESolution,
     OptimizationFunction, OptimizationProblem, PDENoTimeSolution, PDETimeSeriesSolution,
@@ -56,8 +54,6 @@ using Distributions: Distributions, Distribution, Normal
 using MonteCarloMeasurements: Particles
 
 import LuxCore: initialparameters, parameterlength
-
-RuntimeGeneratedFunctions.init(@__MODULE__)
 
 """
     AbstractTrainingStrategy
