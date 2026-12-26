@@ -2,7 +2,6 @@ module NeuralPDE
 
 using ADTypes: ADTypes, AutoEnzyme, AutoForwardDiff, AutoReactant, AutoZygote
 using Adapt: Adapt
-using ArrayInterface: ArrayInterface
 using ChainRulesCore: ChainRulesCore, @ignore_derivatives
 using Cubature: Cubature
 using ComponentArrays: ComponentArrays, ComponentArray, getaxes
