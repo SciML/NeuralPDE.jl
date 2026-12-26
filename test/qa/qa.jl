@@ -1,7 +1,7 @@
 using SciMLTesting, NeuralPDE, Test
 
-# Load the BPINN weak dependencies so run_qa also scans its extension.
-using AdvancedHMC, LogDensityProblems, MCMCChains
+# Load the BPINN and NeuralOperators weak dependencies so run_qa also scans their extensions.
+using AdvancedHMC, LogDensityProblems, MCMCChains, NeuralOperators
 
 # Kept in sync with the reexport `export` blocks in src/NeuralPDE.jl.
 const REEXPORTS = (
@@ -74,7 +74,8 @@ run_qa(
         # that is released.
         all_explicit_imports_are_public = (;
             ignore = (
-                :AbstractTrainingStrategy, :BPINNstats, :check_no_integrator_callback,
+                :AbstractTrainingStrategy, :BPINNstats, :PINOPhi,
+                :check_no_integrator_callback,
                 :safe_expand, :safe_get_device, :tovar,
                 :unique_networks,
             ),
