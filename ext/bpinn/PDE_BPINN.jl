@@ -461,9 +461,9 @@ function NeuralPDE.ahmc_bayesian_pinn_pde(
     if pretrain_iters > 0 && pinn.resampling
         # Warm starts share their collocation parameters with the HMC likelihood.
         pinn = PhysicsInformedNN(
-            pinn.chain, pinn.strategy; pinn.init_params, pinn.rng, pinn.derivative,
-            pinn.param_estim, pinn.additional_loss, pinn.boundary_policy, pinn.integral_alg,
-            pinn.eval_points, resampling = false
+            pinn.chain, pinn.strategy, pinn.init_params, pinn.rng, pinn.init_rng,
+            pinn.rng_lock, pinn.derivative, pinn.param_estim, pinn.additional_loss,
+            pinn.boundary_policy, pinn.integral_alg, pinn.eval_points, false
         )
     end
     prob = SciMLBase.discretize(pde_system, pinn; adtype = AutoForwardDiff(), p)
