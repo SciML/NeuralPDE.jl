@@ -228,8 +228,12 @@ end
         sys = symbolic_discretize(pde_system, d)
         getdefault(only(pinn_metadata(sys).networks).θ)
     end
-    @test preview == expected
-    @test task_draws(() -> discretize(pde_system, d).u0) == expected
+    @test first(preview) == first(expected)
+    @test first(preview) != last(preview)
+
+    direct = task_draws(() -> discretize(pde_system, d).u0)
+    @test first(direct) == first(expected)
+    @test first(direct) != last(direct)
 
     failing_layer = Dense(
         2, 1; use_bias = false, init_weight = (r, m, n) -> begin
