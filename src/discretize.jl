@@ -41,12 +41,14 @@ function SciMLBase.symbolic_discretize(
         end
     end
     if applicable(copy, rng)
-        rng = try
+        snapshot = try
             copy(rng)
         catch err
-            err isa ArgumentError || rethrow()
+            err isa Union{ArgumentError, ErrorException} || rethrow()
             rng
         end
+        # A snapshot of another type would change typed initializer dispatch.
+        typeof(snapshot) === typeof(rng) && (rng = snapshot)
     end
     preview = PhysicsInformedNN(
         disc.chain, disc.strategy, disc.init_params, rng, disc.derivative, disc.param_estim,

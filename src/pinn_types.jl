@@ -270,9 +270,10 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
 * `rng`: the random number generator used for parameter initialization and sampling.
   `discretize` advances this generator directly. `symbolic_discretize` previews the next
   initialization with an independent copy when available. For `Random.TaskLocalRNG`, it
-  initializes with the original generator and restores its saved state.
-  Generators without a copy method or that reject copying with `ArgumentError` are
-  used directly in both calls.
+  initializes with the original generator and restores the saved state of the calling
+  task; tasks spawned during the preview see the stream already advanced. Generators
+  without a copy method, that reject copying with `ArgumentError` or `ErrorException`,
+  or whose copy has a different type are used directly in both calls.
 * `resampling`: whether `solve` refreshes collocation points between iterations for
   Optimisers.jl rules and a strategy that resamples. Defaults to `true`. Set it to
   `false` to keep a fixed batch while allowing explicit calls to [`resample!`](@ref).
