@@ -245,12 +245,47 @@ end
         getp(pb, pinn_metadata(pb).blocks[1].xs)(pb)
 end
 
-@testset "RandomDevice seeds the owned streams once" begin
-    ddisc = PhysicsInformedNN(chain, GridTraining(0.1); rng = RandomDevice())
-    @test ddisc.rng !== ddisc.init_rng
-    @test discretize(pde_system, ddisc).u0 == discretize(pde_system, ddisc).u0
-    d2 = PhysicsInformedNN(chain, GridTraining(0.1); rng = RandomDevice())
-    @test discretize(pde_system, d2).u0 != discretize(pde_system, ddisc).u0
+struct TypedRNGTraining <: NeuralPDE.AbstractTrainingStrategy end
+
+NeuralPDE.collocation_count(::TypedRNGTraining, kind, ivpos, bounds, pinned) = 8
+NeuralPDE.resamples(::TypedRNGTraining) = true
+function NeuralPDE.sample_points(
+        ::TypedRNGTraining, block::NeuralPDE.ResidualBlock,
+        rng::Union{Random.TaskLocalRNG, RandomDevice}
+    )
+    lb, ub = block.bounds
+    return lb .+ (ub .- lb) .* rand(rng, length(lb), block.npoints), nothing
+end
+
+task_local_init(rng::Random.TaskLocalRNG, m, n) = rand(rng, Float32, m, n)
+device_init(rng::RandomDevice, m, n) = rand(rng, Float32, m, n)
+
+@testset "explicit RNG types reach initializers and samplers" begin
+    for (rng, init_weight) in ((Random.default_rng(), task_local_init), (RandomDevice(), device_init))
+        @testset "$(typeof(rng)) initializer" begin
+            layer = Dense(2, 1; use_bias = false, init_weight)
+            disc = PhysicsInformedNN(layer, GridTraining(0.1); rng)
+            @test disc.rng === rng
+            @test disc.init_rng === nothing
+            p = discretize(pde_system, disc)
+            @test length(p.u0) == 2
+            @test all(isfinite, p.u0)
+        end
+        @testset "$(typeof(rng)) sampler" begin
+            disc = PhysicsInformedNN(chain, TypedRNGTraining(); rng)
+            p = discretize(pde_system, disc)
+            block = first(pinn_metadata(p).blocks)
+            initial = copy(getp(p, block.xs)(p))
+            @test size(initial) == (2, 8)
+            @test all(0 .<= initial .<= 1)
+            resample!(p)
+            refreshed = getp(p, block.xs)(p)
+            @test size(refreshed) == (2, 8)
+            @test all(0 .<= refreshed .<= 1)
+            @test refreshed != initial
+        end
+    end
+    @test_throws TypeError PhysicsInformedNN(chain, GridTraining(0.1); rng = nothing)
 end
 
 @testset "owned MersenneTwister streams preserve the RNG type" begin

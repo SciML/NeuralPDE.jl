@@ -44,13 +44,9 @@ methods and thus `QuasiRandomTraining` should be preferred in most cases. `Weigh
 
 ## Resampling and quasi-Newton optimizers
 
-`StochasticTraining` and `QuasiRandomTraining` (with `resampling = true`) redraw their
-collocation points automatically between iterations of Optimisers.jl rules such as
-`Adam`, using the sampling generator of [`PhysicsInformedNN`](@ref). To use a custom
-schedule, construct the discretizer with `resampling = false` and call
-[`resample!`](@ref) from a `solve` callback. For a reproducible stochastic draw
-independent of the discretization's stream, pass `rng = Xoshiro(seed)` to
-[`resample!`](@ref).
+For reproducible `StochasticTraining` draws, pass `rng = Xoshiro(seed)` to
+[`resample!`](@ref). For `QuasiRandomTraining`, configure randomness on the sampling
+algorithm.
 
 Quasi-Newton optimizers (`BFGS`/`LBFGS`) build up an approximation of the curvature of
 the loss (the Hessian or its inverse) across iterations. Resampling the collocation
