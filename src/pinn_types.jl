@@ -269,11 +269,11 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
   network). Defaults to `Lux.initialparameters` with `rng`.
 * `rng`: the random number generator used for parameter initialization and sampling.
   `discretize` advances this generator directly. `symbolic_discretize` previews the next
-  initialization with an independent copy when available. For `Random.TaskLocalRNG`, it
-  initializes with the original generator and restores the saved state of the calling
-  task; tasks spawned during the preview see the stream already advanced. Generators
-  without a copy method, that reject copying with `ArgumentError` or `ErrorException`,
-  or whose copy has a different type are used directly in both calls.
+  initialization with an independent, same-type copy when available. It uses the
+  original generator when copying is unavailable or fails, or when the copy changes
+  the generator type. The default `Random.TaskLocalRNG` is used directly so child-task
+  streams advance normally. Pass an explicit generator such as `Random.Xoshiro` for a
+  non-consuming preview.
 * `resampling`: whether `solve` refreshes collocation points between iterations for
   Optimisers.jl rules and a strategy that resamples. Defaults to `true`. Set it to
   `false` to keep a fixed batch while allowing explicit calls to [`resample!`](@ref).

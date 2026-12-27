@@ -28,30 +28,20 @@ along that packed slot. The declared grouping is stored on the [`TrialNetwork`](
 function SciMLBase.symbolic_discretize(
         pdesys::PDESystem, disc::PhysicsInformedNN; checks = true
     )
-    # Preview the next initialization without consuming the caller's training stream.
-    # Keep generators without a snapshot operation usable for symbolic lowering.
     rng = disc.rng
-    if rng isa Random.TaskLocalRNG
-        # Copying a TaskLocalRNG gives an Xoshiro, which changes initializer dispatch.
-        snapshot = copy(rng)
-        try
-            return _symbolic_discretize(pdesys, disc; checks)
-        finally
-            copy!(rng, snapshot)
-        end
+    if rng isa Random.TaskLocalRNG || !applicable(copy, rng)
+        return _symbolic_discretize(pdesys, disc; checks)
     end
-    if applicable(copy, rng)
-        snapshot = try
-            copy(rng)
-        catch err
-            err isa Union{ArgumentError, ErrorException} || rethrow()
-            rng
-        end
-        # A snapshot of another type would change typed initializer dispatch.
-        typeof(snapshot) === typeof(rng) && (rng = snapshot)
+    snapshot = try
+        copy(rng)
+    catch err
+        err isa InterruptException && rethrow()
+        nothing
     end
+    # A snapshot of another type would change typed initializer dispatch.
+    typeof(snapshot) === typeof(rng) || return _symbolic_discretize(pdesys, disc; checks)
     preview = PhysicsInformedNN(
-        disc.chain, disc.strategy, disc.init_params, rng, disc.derivative, disc.param_estim,
+        disc.chain, disc.strategy, disc.init_params, snapshot, disc.derivative, disc.param_estim,
         disc.additional_loss, disc.boundary_policy, disc.integral_alg, disc.eval_points,
         disc.resampling
     )

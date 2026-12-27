@@ -206,17 +206,30 @@ end
     end
 end
 
-@testset "symbolic initialization preserves task-local RNG dispatch and state" begin
-    typed_init(rng::Random.TaskLocalRNG, m, n) = rand(rng, Float64, m, n)
+@testset "symbolic initialization preserves task-local RNG dispatch and child streams" begin
+    typed_init(::Random.TaskLocalRNG, m, n) = fetch(Threads.@spawn rand(Float64, m, n))
     layer = Dense(2, 1; use_bias = false, init_weight = typed_init)
     d = PhysicsInformedNN(layer, GridTraining(0.5))
-    rng = Random.default_rng()
-    snapshot = copy(rng)
-    expected = vec(rand(copy(snapshot), Float64, 1, 2))
 
-    sys = symbolic_discretize(pde_system, d)
-    @test getdefault(only(pinn_metadata(sys).networks).θ) == expected
-    @test copy(rng) == snapshot
+    function task_draws(initialize)
+        return fetch(
+            Threads.@spawn begin
+                Random.seed!(42)
+                weights = initialize()
+                next_weights = vec(typed_init(Random.default_rng(), 1, 2))
+                (weights, next_weights)
+            end
+        )
+    end
+
+    expected = task_draws(() -> vec(typed_init(Random.default_rng(), 1, 2)))
+    @test first(expected) != last(expected)
+    preview = task_draws() do
+        sys = symbolic_discretize(pde_system, d)
+        getdefault(only(pinn_metadata(sys).networks).θ)
+    end
+    @test preview == expected
+    @test task_draws(() -> discretize(pde_system, d).u0) == expected
 
     failing_layer = Dense(
         2, 1; use_bias = false, init_weight = (r, m, n) -> begin
@@ -226,11 +239,6 @@ end
     )
     failing_disc = PhysicsInformedNN(failing_layer, GridTraining(0.5))
     @test_throws ArgumentError symbolic_discretize(pde_system, failing_disc)
-    @test copy(rng) == snapshot
-
-    p = discretize(pde_system, d)
-    @test p.u0 == expected
-    @test copy(rng) != snapshot
 end
 
 struct LiveMatrixRNG <: AbstractRNG
@@ -253,29 +261,53 @@ Random.rand(rng::LiveMatrixRNG, ::Type{Float32}, m::Int, n::Int) = rand(rng.inne
     @test all(isfinite, points)
 end
 
-struct ErrorCopyRNG <: AbstractRNG
+struct ErrorCopyRNG{E} <: AbstractRNG
+    inner::Xoshiro
+    exception::E
+end
+
+Base.copy(rng::ErrorCopyRNG) = throw(rng.exception)
+Random.rand(rng::ErrorCopyRNG, ::Type{Float64}, m::Int, n::Int) = rand(rng.inner, Float64, m, n)
+
+struct NoCopyRNG <: AbstractRNG
     inner::Xoshiro
 end
 
-Base.copy(::ErrorCopyRNG) = error("copy unsupported")
-Random.rand(rng::ErrorCopyRNG, ::Type{Float64}, m::Int, n::Int) = rand(rng.inner, Float64, m, n)
+Random.rand(rng::NoCopyRNG, ::Type{Float64}, m::Int, n::Int) = rand(rng.inner, Float64, m, n)
 
-@testset "symbolic initialization accepts an RNG rejecting copy with ErrorException" begin
-    rng = ErrorCopyRNG(Xoshiro(5))
+struct DelegatingCopyRNG <: AbstractRNG
+    inner::NoCopyRNG
+end
+
+Base.copy(rng::DelegatingCopyRNG) = copy(rng.inner)
+Random.rand(rng::DelegatingCopyRNG, ::Type{Float64}, m::Int, n::Int) = rand(rng.inner, Float64, m, n)
+
+@testset "symbolic initialization accepts an RNG rejecting copy ($failure)" for (failure, wrapper) in (
+        "ErrorException" => (stream -> ErrorCopyRNG(stream, ErrorException("copy unsupported"))),
+        "DomainError" => (stream -> ErrorCopyRNG(stream, DomainError(stream, "copy unsupported"))),
+        "delegated MethodError" => (stream -> DelegatingCopyRNG(NoCopyRNG(stream))),
+    )
+    stream = Xoshiro(5)
     reference = Xoshiro(5)
     layer = Dense(2, 1; use_bias = false, init_weight = (r, m, n) -> rand(r, Float64, m, n))
-    d = PhysicsInformedNN(layer, GridTraining(0.5); rng)
+    d = PhysicsInformedNN(layer, GridTraining(0.5); rng = wrapper(stream))
     sys = symbolic_discretize(pde_system, d)
     @test getdefault(only(pinn_metadata(sys).networks).θ) ==
         vec(rand(reference, Float64, 1, 2))
-    @test rng.inner == reference
+    @test stream == reference
 
-    direct_rng = ErrorCopyRNG(Xoshiro(5))
+    direct_stream = Xoshiro(5)
     direct_reference = Xoshiro(5)
-    direct = PhysicsInformedNN(layer, GridTraining(0.5); rng = direct_rng)
+    direct = PhysicsInformedNN(layer, GridTraining(0.5); rng = wrapper(direct_stream))
     p = discretize(pde_system, direct)
     @test p.u0 == vec(rand(direct_reference, Float64, 1, 2))
-    @test direct_rng.inner == direct_reference
+    @test direct_stream == direct_reference
+end
+
+@testset "symbolic initialization propagates copy interruption" begin
+    layer = Dense(2, 1)
+    d = PhysicsInformedNN(layer, GridTraining(0.5); rng = ErrorCopyRNG(Xoshiro(5), InterruptException()))
+    @test_throws InterruptException symbolic_discretize(pde_system, d)
 end
 
 struct CrossTypeSnapshotRNG <: AbstractRNG
