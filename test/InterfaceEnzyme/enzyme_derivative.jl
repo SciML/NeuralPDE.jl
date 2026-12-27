@@ -49,6 +49,21 @@ exponential_network(X, θ) = θ[1] .* exp.(θ[2] .* X[1:1, :] .+ θ[3] .* X[2:2,
         ForwardDiff.gradient(p -> sum(exponential_network(X, p) .* p[2] .* p[3]), θ)
 end
 
+@testset "parameter views inside a flat vector" begin
+    X = [0.1 0.2 0.4; 0.3 0.4 0.5]
+    flat = [2.0, 0.7, 0.5, 0.3, 3.0]
+    for ds in ((1,), (1, 1), (1, 2))
+        directions = Val(map(d -> (d,), ds))
+        exact(p) = exponential_network(X, p[2:4]) .* prod(p[d + 2] for d in ds)
+        objective(p) = sum(abs2, NeuralPDE.nn_jvp(exponential_network, X, view(p, 2:4), directions, 1))
+        expected = ForwardDiff.gradient(p -> sum(abs2, exact(p)), flat)
+        gradient = zero(flat)
+        Enzyme.autodiff(Enzyme.Reverse, Enzyme.Const(objective), Enzyme.Active, Enzyme.Duplicated(flat, gradient))
+        @test gradient ≈ expected rtol = 512eps(Float64)
+        @test only(Zygote.gradient(objective, flat)) ≈ expected rtol = 512eps(Float64)
+    end
+end
+
 base_tanh(x) = Base.tanh(x)
 
 @testset "Lux $activation activation has identical AD primals" for activation in (sin, base_tanh)

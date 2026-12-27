@@ -15,7 +15,14 @@ function _network_jvp(f, X, θ, ::Val{D}) where {D}
     )
 end
 
-nn_jvp(f, X, θ, directions, k) = _network_jvp(f, X, θ, directions)[k:k, :]
+# Reverse mode over `Enzyme.make_zero(::SubArray)` throws `CallingConventionMismatchError` on
+# Julia 1.10 and 1.11: https://github.com/EnzymeAD/Enzyme/pull/3563
+_dense_parameters(θ) = θ
+_dense_parameters(θ::SubArray) = copy(θ)
+
+function nn_jvp(f, X, θ, directions, k)
+    return _network_jvp(f, X, _dense_parameters(θ), directions)[k:k, :]
+end
 
 function _jvp_contraction(f, X, θ, directions, k, Δ)
     return sum(nn_jvp(f, X, θ, directions, k) .* Δ)

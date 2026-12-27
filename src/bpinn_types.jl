@@ -172,3 +172,86 @@ Bayesian inference of an ODE problem via NUTS / HMC sampling. Implemented in the
 See the extension method for the full keyword argument documentation.
 """
 function ahmc_bayesian_pinn_ode end
+
+"""
+    BayesianPINN(chain, strategy; dataset = nothing, kwargs...)
+
+A [`PhysicsInformedNN`](@ref) discretization whose lowered `System` costs are interpreted
+as Gaussian likelihood terms for AdvancedHMC posterior sampling of the network
+parameters (and of estimated PDE parameters when `param_estim = true`).
+
+`BayesianPINN` wraps [`PhysicsInformedNN`](@ref) and stores optional observational
+data in `dataset`. The sampler compares observed values to network predictions at
+the supplied coordinates, with Gaussian noise specified by `l2std`.
+
+## Keyword Arguments
+
+* `dataset`: `nothing` or a pair
+  `(dataset_pde, dataset_bc)` where each entry is `nothing` or a vector of matrices.
+  Observations from both entries contribute to the same value likelihood.
+  Matrix `i` has the observed values of the `i`-th dependent variable in column 1 and
+  the corresponding independent-variable coordinates in the remaining columns.
+  Array arguments take one column per component, in the packed scalar order
+  `[arg₁; vec(arg₂); …]`: `u(t, x)` with `x[1:2]` has columns `[u, t, x[1], x[2]]`.
+  In a multi-variable dataset, a dependent variable without observations is a
+  `0 × (n_ivs + 1)` matrix, where `n_ivs` counts the scalar independent variables.
+  Required when `param_estim = true`.
+
+Other keyword arguments match [`PhysicsInformedNN`](@ref). Bayesian sampling requires
+`boundary_policy = :penalty`, which models boundary residuals with Gaussian likelihoods.
+
+!!! note
+
+    `ahmc_bayesian_pinn_pde` requires `AdvancedHMC`, `MCMCChains`, and
+    `LogDensityProblems` to be loaded before it can be used.
+"""
+@concrete struct BayesianPINN <: PDEBase.AbstractOptimizationSystemDiscretization
+    pinn <: PhysicsInformedNN
+    dataset
+end
+
+function Base.getproperty(bpinn::BayesianPINN, name::Symbol)
+    name === :dataset && return getfield(bpinn, :dataset)
+    name === :pinn && return getfield(bpinn, :pinn)
+    return getproperty(getfield(bpinn, :pinn), name)
+end
+
+function Base.propertynames(bpinn::BayesianPINN)
+    return (fieldnames(BayesianPINN)..., propertynames(bpinn.pinn)...)
+end
+
+function BayesianPINN(args...; dataset = nothing, kwargs...)
+    dataset === nothing && (dataset = (nothing, nothing))
+    return BayesianPINN(PhysicsInformedNN(args...; kwargs...), dataset)
+end
+
+PDEBase.get_time(::BayesianPINN) = nothing
+
+"""
+    symbolic_discretize(pdesys::PDESystem, discretization::BayesianPINN; kwargs...)
+
+Forward to the underlying [`PhysicsInformedNN`](@ref), including keyword arguments such
+as `checks`. Bayesian sampling is performed by [`ahmc_bayesian_pinn_pde`](@ref) on the
+same residual `System`.
+"""
+function SciMLBase.symbolic_discretize(pdesys::PDESystem, disc::BayesianPINN; kwargs...)
+    return symbolic_discretize(pdesys, disc.pinn; kwargs...)
+end
+
+function SciMLBase.discretize(pdesys::PDESystem, disc::BayesianPINN; kwargs...)
+    return discretize(pdesys, disc.pinn; kwargs...)
+end
+
+"""
+    ahmc_bayesian_pinn_pde(pde_system, discretization; kwargs...)
+
+Bayesian inference of a `PDESystem` via NUTS / HMC sampling on the NeuralPDE 7
+`System` produced by `symbolic_discretize`. Implemented in the `NeuralPDEBPINNExt`
+package extension. Load `AdvancedHMC`, `MCMCChains` and `LogDensityProblems` to enable
+it.
+
+Sampling requires `boundary_policy = :penalty` for the Gaussian boundary likelihoods.
+
+See the extension method for the full keyword argument documentation.
+"""
+function ahmc_bayesian_pinn_pde end

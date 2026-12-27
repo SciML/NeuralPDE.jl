@@ -197,6 +197,7 @@ The trained parameters can be wrapped back into the solution interface with `rem
 and a zero-iteration solve, or evaluated directly through the network:
 
 ```@example poisson
-sol_reactant = solve(remake(prob; u0 = Array(θ)), LBFGS(linesearch = BackTracking()); maxiters = 200)
+sol_reactant = solve(remake(prob; u0 = Array(θ)), LBFGS(linesearch = BackTracking());
+    maxiters = 200)
 maximum(abs, sol_reactant[u(x, y)] .- u_real)
 ```
