@@ -82,7 +82,7 @@ end
     ts = 0.0:0.25:1.0
     data = 3 .* ts
     additional_loss(phi, θ) = sum(abs2, vec(phi(ts, θ)) .- data)
-    chain = Chain(Dense(1, 1))
+    chain = Chain(Scale(1))
     ps, _ = Lux.setup(MersenneTwister(100), chain) |> f64
     opt = BFGS(linesearch = BackTracking())
 
