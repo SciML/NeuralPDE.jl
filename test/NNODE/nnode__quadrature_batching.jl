@@ -13,11 +13,19 @@ function (::WidestBatch)(x, ps, st)
     return out, (; widest = max(st.widest, size(x, 2)))
 end
 
+# An identity activation whose `==` does not return a `Bool`.
+struct TaggedIdentity{T} <: Function
+    tag::T
+end
+(::TaggedIdentity)(x) = x
+Base.:(==)(a::TaggedIdentity, ::Function) = a.tag
+Base.:(==)(::Function, a::TaggedIdentity) = a.tag
+
 # One-node rule that passes its node to the batched integrand.
 struct MidpointBatch <: AbstractIntegralAlgorithm end
 function Integrals.solve(prob::IntegralProblem, ::MidpointBatch; kwargs...)
     a, b = prob.domain
-    return (; u = (b - a) * only(prob.f.f([(a + b) / 2], prob.p)))
+    return (; u = (b - a) * only(prob.f([(a + b) / 2], prob.p)))
 end
 
 quadrature() = QuadratureTraining(;
@@ -128,6 +136,15 @@ end
             solve(prob, NNODE(chain, Adam(0.05), ps; batch); maxiters = 5)
         end
         @test batched.u ≈ pointwise.u
+    end
+
+    @testset "`solve` with an activation whose `==` returns `missing`" begin
+        chain = Chain(Dense(1, 4, TaggedIdentity(missing)), Dense(4, 1))
+        ps = ComponentArray(Lux.f64(Lux.initialparameters(StableRNG(0), chain)))
+        prob = ODEProblem(decay, u0, (0.0, 1.0))
+        default = solve(prob, NNODE(chain, Adam(0.05), ps); maxiters = 5)
+        pointwise = solve(prob, NNODE(chain, Adam(0.05), ps; batch = false); maxiters = 5)
+        @test default.u ≈ pointwise.u
     end
 
     @testset "one-node batch" begin

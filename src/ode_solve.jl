@@ -167,13 +167,15 @@ Internal struct, used for representing the ODE solution as a neural network in a
 respects boundary conditions, i.e. `phi(t) = u0 + t*NN(t)`.
 """
 @concrete struct ODEPhi
+    columnwise::Bool
     u0
     t0
     smodel <: StatefulLuxLayer
 end
 
 function ODEPhi(model::AbstractLuxLayer, t0::Number, u0, st)
-    return ODEPhi(u0, t0, StatefulLuxLayer{true}(model, nothing, st))
+    smodel = StatefulLuxLayer{true}(model, nothing, st)
+    return ODEPhi(is_columnwise(model), u0, t0, smodel)
 end
 
 function generate_phi_θ(chain::AbstractLuxLayer, t, u0, ::Nothing)
@@ -314,11 +316,12 @@ end
 # Layers known to act on each column of a batch independently and to keep no state.
 is_columnwise(::AbstractLuxLayer) = false
 function is_columnwise(layer::Dense)
-    return layer.activation in (
+    allowed_activations = (
         identity, sin, cos, exp, tanh, Lux.tanh_fast, Lux.sigmoid,
         Lux.sigmoid_fast, Lux.relu, Lux.leakyrelu, Lux.elu, Lux.celu,
         Lux.selu, Lux.gelu, Lux.swish, Lux.mish, Lux.softplus, Lux.softsign,
     )
+    return any(a -> layer.activation === a, allowed_activations)
 end
 is_columnwise(chain::Chain) = all(is_columnwise, chain.layers)
 
@@ -354,8 +357,7 @@ function generate_loss(
     )
     integrand(t::Number, θ) = abs2(inner_loss(phi, f, autodiff, t, θ, p, param_estim))
 
-    batchable = batch && phi.u0 isa Union{Number, Vector} &&
-        is_columnwise(phi.smodel.model)
+    batchable = batch && phi.columnwise && phi.u0 isa Union{Number, Vector}
 
     function integrand(ts, θ)
         # This includes the empty `ts` with which Integrals.jl probes the output type.
