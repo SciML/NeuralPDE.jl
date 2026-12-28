@@ -80,8 +80,12 @@ standard `ODEProblem`.
            batch size for the neural network evaluations. This requires a neural network
            compatible with batched data. `false` means which means the application of the
            neural network is done at individual time points one at a time. With
-           `QuadratureTraining`, `true` also applies the network to all quadrature nodes of
-           an integrand call at once, while `f` is still called one time at a time.
+           `QuadratureTraining`, the network is applied to all quadrature nodes of an
+           integrand call at once only if `batch` is `true`, the parameters are on the
+           CPU, `u0` is a `Number` or a `Vector`, and `chain` consists of stateless
+           columnwise layers: `Lux.Dense` with a standard elementwise activation, or a
+           `Lux.Chain` of such layers. All other cases evaluate the network one time at
+           a time. `f` is always called one time at a time with `QuadratureTraining`.
 * `ode_batch_eval`: Whether the ODE right-hand side accepts batched state and time arrays.
                     Defaults to `false`. GPU execution enables batched evaluation
                     automatically.
@@ -307,10 +311,16 @@ function inner_loss(
     return sum(abs2, fs .- dxdtguess) / length(t)
 end
 
-# A chain that reads only its first input, such as `x -> x[1:1]`, drops columns.
-function keeps_batch_columns(phi::ODEPhi, ts, θ)
-    return size(phi.smodel(ts[1:2]', θ.depvar), 2) == 2
+# Layers known to act on each column of a batch independently and to keep no state.
+is_columnwise(::AbstractLuxLayer) = false
+function is_columnwise(layer::Dense)
+    return layer.activation in (
+        identity, sin, cos, exp, tanh, Lux.tanh_fast, Lux.sigmoid,
+        Lux.sigmoid_fast, Lux.relu, Lux.leakyrelu, Lux.elu, Lux.celu,
+        Lux.selu, Lux.gelu, Lux.swish, Lux.mish, Lux.softplus, Lux.softsign,
+    )
 end
+is_columnwise(chain::Chain) = all(is_columnwise, chain.layers)
 
 time_slice(::ODEPhi{<:Number}, x, i) = x[i]
 time_slice(::ODEPhi, x, i) = x[:, i]
@@ -318,9 +328,8 @@ time_slice(::ODEPhi, x, i) = x[:, i]
 # Equal to `abs2(inner_loss(...))` at each time, with one network call for all of `ts`.
 # `f` is still called one time at a time.
 function quadrature_residuals(
-        phi::ODEPhi, f, autodiff::Bool, ts::AbstractVector, θ, p, param_estim::Bool
-    )
-    p_ = param_estim ? θ.p : p
+        phi::ODEPhi, f::F, autodiff::Bool, ts::AbstractVector, θ, p
+    ) where {F}
     out = phi(ts, θ)
     dxdtguess = if autodiff
         ForwardDiff.derivative(h -> phi(ts .+ h, θ), zero(eltype(ts)))
@@ -329,7 +338,7 @@ function quadrature_residuals(
         (phi(ts .+ ϵ, θ) .- out) ./ ϵ
     end
     return map(eachindex(ts)) do i
-        fs = f(time_slice(phi, out, i), p_, ts[i])
+        fs = f(time_slice(phi, out, i), p, ts[i])
         abs2(sum(abs2, time_slice(phi, dxdtguess, i) .- fs))
     end
 end
@@ -345,14 +354,14 @@ function generate_loss(
     )
     integrand(t::Number, θ) = abs2(inner_loss(phi, f, autodiff, t, θ, p, param_estim))
 
-    # Other `u0` array types and device parameters are evaluated one time at a time.
-    batchable = batch && phi.u0 isa Union{Number, Vector}
+    batchable = batch && phi.u0 isa Union{Number, Vector} &&
+        is_columnwise(phi.smodel.model)
 
     function integrand(ts, θ)
-        # Integrals.jl probes the output type with an empty `ts`.
-        if batchable && !isempty(ts) && safe_get_device(θ) == cdev &&
-                keeps_batch_columns(phi, ts, θ)
-            return quadrature_residuals(phi, f, autodiff, ts, θ, p, param_estim)
+        # This includes the empty `ts` with which Integrals.jl probes the output type.
+        if batchable && length(ts) > 1 && safe_get_device(θ) == cdev
+            p_ = param_estim ? θ.p : p
+            return quadrature_residuals(phi, f, autodiff, ts, θ, p_)
         end
         return [abs2(inner_loss(phi, f, autodiff, t, θ, p, param_estim)) for t in ts]
     end
