@@ -53,10 +53,8 @@ accepts a `d × n` matrix of points (returning a `1 × n` matrix) or `d` scalar 
 (returning a number).
 """
 function trial_function(net::TrialNetwork, θ)
-    return _trial_function(getdefault(net.NN), net.output, θ)
-end
-
-function _trial_function(wrapper, k::Int, θ)
+    wrapper = getdefault(net.NN)
+    k = net.output
     T = eltype(θ)
     f(X::AbstractMatrix) = wrapper(X, θ)[k:k, :]
     f(x::AbstractVector{<:Number}) = only(f(reshape(T.(x), :, 1)))
