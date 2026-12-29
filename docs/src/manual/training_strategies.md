@@ -11,13 +11,25 @@ reduced into a cost:
   - `GridTraining`: tensor-product grid, mean of the squared residuals. Interior points of
     the PDEs exclude the coordinate values pinned by the boundary conditions.
   - `StochasticTraining`: uniformly distributed random points, mean of the squared
-    residuals. Call [`resample!`](@ref) from a `solve` callback to draw new points during
-    training.
+    residuals. Points refresh during training.
   - `QuasiRandomTraining`: quasi-Monte Carlo points, mean of the squared residuals;
-    [`resample!`](@ref) redraws when `resampling = true`.
+    points refresh during training when the strategy has `resampling = true` (the default).
   - `QuadratureTraining`: tensor-product Gauss–Legendre nodes (`quadrature_alg =
     GaussLegendre(n = ...)`), quadrature of the squared residual normalized by the domain
     measure.
+
+By default, `PhysicsInformedNN` saves a collocation callback in the system metadata of the
+generated `OptimizationProblem` for strategies that resample. Optimisers.jl rules such as Adam
+trigger the refresh between iterations, so each loss and gradient evaluation uses a
+fixed batch. The user callback runs before the refresh and can stop the solve. When
+Optimisers returns the best iterate, its batch is restored before Optimisers computes
+the final gradient and calls the callback again.
+
+To keep a fixed batch for your problem, construct the discretizer with
+`PhysicsInformedNN(chain, strategy; resampling = false)`. For a custom schedule,
+disable automatic refresh and call [`resample!`](@ref) from your callback with
+the active parameters. Quasi-Newton and interior-point optimizers use a fixed batch,
+as do grid and quadrature rules and standalone `init`.
 
 ## Recommendations
 

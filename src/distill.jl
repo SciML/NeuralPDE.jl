@@ -203,7 +203,7 @@ function _distill_fit(X, Y, ntargets, chain; init_params, rng, adtype)
             )
         )
     end
-    specs = init_params === nothing ? nothing : flat_init_params(init_params)
+    specs = init_params === nothing ? nothing : flat_init_params(nets, init_params)
     specs === nothing || length(specs) == length(nets) || throw(
         ArgumentError("`init_params` must have one entry per network, got $(length(specs)).")
     )
