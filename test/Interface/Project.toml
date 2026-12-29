@@ -1,6 +1,8 @@
 [deps]
+JLArrays = "27aeb0d3-9eb9-45fb-866b-73c2ecf80fcb"
 OptimizationReactant = "b4ab1876-06ab-4488-8836-d3361eb886f2"
 
 [compat]
+JLArrays = "0.3, 0.5"
 OptimizationReactant = "0.1"
 julia = "1.10"
