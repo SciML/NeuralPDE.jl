@@ -82,7 +82,7 @@ end
     gradient = (2.0f0 / length(xs)) .* [sum(residual .* sin_xs), sum(residual .* cos_xs), sum(residual)]
     @test periodic_default_gradient(prob) ≈ gradient
 
-    other_chain = Chain(PeriodicEmbedding([1], [π]), Dense(2, 1))
+    other_chain = Chain(PeriodicEmbedding([1], [Float64(π)]), Dense(2, 1))
     other_prob = discretize(
         system,
         PhysicsInformedNN(other_chain, GridTraining(0.25f0); init_params = ps, rng = Xoshiro(77))
