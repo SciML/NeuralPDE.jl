@@ -290,6 +290,7 @@ end
     net = only(pinn_metadata(prob).networks)
     model = get_network(getdefault(net.NN))
     @test eltype(prob.u0) == Float32
+    @test isbits(model.st)
     @test eltype(model.st.layer_1.k) == Float32
     @test model.st.layer_1.idxs.val == st.layer_1.idxs.val
     X = Float32[0.25 0.5 0.75]
