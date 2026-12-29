@@ -30,3 +30,5 @@ jobs:
           script: "benchmark/benchmarks.jl"
           extra-pkgs: "DomainSets,Lux,ModelingToolkit,Optimisers,OrdinaryDiffEq,SciMLBase"
           job-summary: true
+          # Saved on every run but rarely reused: a PR can only restore its own earlier runs.
+          cache: 'false'
