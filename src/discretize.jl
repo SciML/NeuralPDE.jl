@@ -275,40 +275,19 @@ end
 LuxCore.initialstates(::AbstractRNG, ::FixedStateLayer) = NamedTuple()
 
 @inline function (l::FixedStateLayer)(x, ps, st)
-    return _apply_fixed_state(l.layer, x, ps, l.st), st
+    state = deepcopy(l.st)
+    return first(@inline LuxCore.apply(l.layer, x, ps, state)), st
 end
 
-@inline function _apply_fixed_state(layer, x, ps, st)
-    return first(@inline LuxCore.apply(layer, x, ps, st))
+struct FixedStateVector{N, T} <: AbstractVector{T}
+    values::NTuple{N, T}
 end
 
-# Keep the discarded Lux state out of the differentiated chain computation.
-@inline @generated function _apply_fixed_state(
-        chain::Chain, x, ps, st::NamedTuple{fields}
-    ) where {fields}
-    expr = :x
-    for (i, name) in enumerate(fields)
-        expr = :(_apply_fixed_state(chain[$i], $expr, ps.$name, st.$name))
-    end
-    return expr
-end
-
-struct FixedStateVector{N, T, V} <: AbstractVector{T}
-    values::V
-end
-
-function FixedStateVector{N, T}(values::NTuple{N, T}) where {N, T}
-    return FixedStateVector{N, T, typeof(values)}(values)
-end
-
-# Enzyme needs Float32 state returned by a layer to have no active fields.
-function FixedStateVector{N, Float32}(values::NTuple{N, Float32}) where {N}
-    return FixedStateVector{N, Float32, Val{values}}(Val(values))
-end
+# Frozen frequencies have no tangents when Enzyme differentiates through Lux state.
+Enzyme.EnzymeRules.inactive_type(::Type{<:FixedStateVector}) = true
 
 Base.size(::FixedStateVector{N}) where {N} = (N,)
 Base.getindex(x::FixedStateVector, i::Int) = x.values[i]
-Base.getindex(::FixedStateVector{N, Float32, Val{values}}, i::Int) where {N, values} = values[i]
 
 _state_layer(layer) = layer
 function _state_layer(layer::LuxCore.AbstractLuxWrapperLayer{field}) where {field}
@@ -319,28 +298,33 @@ _state_fields(layer) = ()
 _state_fields(::NamedTuple{fields}) where {fields} = fields
 _state_fields(::LuxCore.AbstractLuxContainerLayer{fields}) where {fields} = fields
 
-_prepare_fixed_state(layer, T, x) = x
-_prepare_fixed_state(layer, T, x::Tuple) = map(v -> _prepare_fixed_state(layer, T, v), x)
-function _prepare_fixed_state(layer, ::Type{T}, x::AbstractArray{<:AbstractFloat}) where {T}
-    return convert(AbstractArray{T}, x)
+_prepare_fixed_state(layer, T, x, converted) = x
+function _prepare_fixed_state(layer, T, x::Tuple, converted)
+    return map(v -> _prepare_fixed_state(layer, T, v, converted), x)
+end
+function _prepare_fixed_state(layer, ::Type{T}, x::AbstractArray{<:AbstractFloat}, converted) where {T}
+    return get!(() -> convert(AbstractArray{T}, x), converted, x)
 end
 
-function _prepare_fixed_state(layer, T, st::NamedTuple{names}) where {names}
+function _prepare_fixed_state(layer, T, st::NamedTuple{names}, converted) where {names}
     layer = _state_layer(layer)
     return NamedTuple{names}(
         map(names, values(st)) do name, value
             if _state_fields(layer) === names
-                return _prepare_fixed_state(getfield(layer, name), T, value)
+                return _prepare_fixed_state(getfield(layer, name), T, value, converted)
             end
-            if name === :training && value isa Union{Bool, Val{true}, Val{false}}
-                return Val(false)
+            if name === :training
+                value isa Bool && return false
+                value isa Union{Val{true}, Val{false}} && return Val(false)
             end
-            return _prepare_fixed_state_field(layer, T, Val(name), value)
+            return _prepare_fixed_state_field(layer, T, Val(name), value, converted)
         end
     )
 end
 
-_prepare_fixed_state_field(layer, T, field, value) = _prepare_fixed_state(layer, T, value)
+function _prepare_fixed_state_field(layer, T, field, value, converted)
+    return _prepare_fixed_state(layer, T, value, converted)
+end
 
 function _stateless_state(layer)
     layer = _state_layer(layer)
@@ -351,7 +335,7 @@ end
 function symbolic_network(chain, name, n_in, nout, T, init, rng)
     init_params, st = LuxCore.setup(rng, chain)
     if !isequal(st, _stateless_state(chain))
-        chain = FixedStateLayer(chain, _prepare_fixed_state(chain, T, st))
+        chain = FixedStateLayer(chain, deepcopy(_prepare_fixed_state(chain, T, st, IdDict())))
     end
     NN, p = SymbolicNeuralNetwork(;
         chain, n_input = n_in, n_output = nout, init_params, eltype = T,

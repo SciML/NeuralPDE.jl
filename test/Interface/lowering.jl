@@ -11,6 +11,33 @@ Lux.initialstates(::AbstractRNG, ::CalibrationLayer) = (; bias = Float32[0.125])
 (::CalibrationLayer)(x, p, st::NamedTuple{(:bias,), Tuple{Vector{T}}}) where {T} =
     (x .+ st.bias, st)
 
+struct ScratchLayer{T} <: Lux.AbstractLuxLayer
+    buffer::Vector{T}
+end
+Lux.initialstates(::AbstractRNG, layer::ScratchLayer) =
+    (; writer = layer.buffer, reader = layer.buffer)
+function (::ScratchLayer)(x, p, st)
+    st.writer[1] += 1
+    return x .+ st.reader[1], st
+end
+
+struct TrainingFlagLayer{F} <: Lux.AbstractLuxLayer
+    training::F
+end
+Lux.initialstates(::AbstractRNG, layer::TrainingFlagLayer) = (; layer.training)
+function (layer::TrainingFlagLayer)(x, p, st)
+    return (in_training_mode(layer.training, st.training) ? x .+ 1 : x), st
+end
+in_training_mode(::Bool, training) = training
+in_training_mode(::Val, ::Val{training}) where {training} = training
+
+struct ShiftedTrialMatrix{T} <: AbstractMatrix{T}
+    values::Matrix{T}
+end
+Base.size(x::ShiftedTrialMatrix) = size(x.values)
+Base.getindex(x::ShiftedTrialMatrix, i::Int, j::Int) = x.values[i, j]
+Lux.apply(chain::Chain, x::ShiftedTrialMatrix, p, st) = Lux.apply(chain, x.values .+ 2, p, st)
+
 @parameters x y
 @variables u(..)
 Dx = Differential(x)
@@ -244,7 +271,7 @@ end
     model = get_network(getdefault(net.NN))
     @test eltype(prob.u0) == Float32
     @test eltype(model.st.layer_1.k) == Float32
-    @test model.st.layer_1.idxs == st.layer_1.idxs
+    @test model.st.layer_1.idxs.val == st.layer_1.idxs.val
     X = Float32[0.25 0.5 0.75]
     st32 = merge(st, (; layer_1 = merge(st.layer_1, (; k = Float32.(st.layer_1.k)))))
     @test NeuralPDE.trial_function(net, prob.u0)(X) ≈ first(Lux.apply(chain, X, ps, st32))
@@ -285,6 +312,63 @@ end
     phi = NeuralPDE.trial_function(net, prob.u0)
     @test phi([0.25 1.0]) ≈ [0.875 2.375]
     @test prob.f(prob.u0, prob.p) ≈ 0.890625
+end
+
+@testset "fixed Lux inference state" begin
+    @parameters s
+    @variables v(..)
+    @named field_system = PDESystem(
+        [v(s) ~ s], [], [s ∈ Interval(0.0, 1.0)], [s], [v(s)]
+    )
+    X = [0.25 0.5]
+
+    @testset "mutable state is local to each evaluation ($T)" for T in (Float32, Float64)
+        buffer = Float32[0]
+        chain = Chain(ScratchLayer(buffer), Dense(1 => 1))
+        disc = PhysicsInformedNN(chain, GridTraining(0.25); init_params = T[1, 0], rng = Xoshiro(1))
+        prob = discretize(field_system, disc)
+        phi = NeuralPDE.trial_function(only(pinn_metadata(prob).networks), prob.u0)
+        points = T.(X)
+        @test phi(points) == points .+ 1
+        @test [prob.f(prob.u0, prob.p) for _ in 1:3] == [1, 1, 1]
+        @test phi(points) == points .+ 1
+        @test buffer == [0]
+        buffer[1] = 8
+        @test phi(points) == points .+ 1
+    end
+
+    @testset "training flag $(typeof(training))" for (training, inference) in (
+            (true, false), (Val(true), Val(false)),
+        )
+        chain = Chain(TrainingFlagLayer(training), Dense(1 => 1))
+        ps, st = Lux.setup(Xoshiro(1), chain)
+        ps = ComponentArray{Float64}(ps)
+        ps.layer_2.weight .= 1
+        ps.layer_2.bias .= 0
+        inference_state = merge(st, (; layer_1 = (; training = inference)))
+        disc = PhysicsInformedNN(chain, GridTraining(0.25); init_params = ps, rng = Xoshiro(1))
+        prob = discretize(field_system, disc)
+        md = pinn_metadata(prob)
+        phi = NeuralPDE.trial_function(only(md.networks), prob.u0)
+        points = getp(prob, only(md.blocks).xs)(prob)
+        expected = first(Lux.apply(chain, points, ps, inference_state))
+        @test prob.f(prob.u0, prob.p) == mean(abs2, expected .- points)
+        @test phi(X) == first(Lux.apply(chain, X, ps, inference_state))
+    end
+
+    @testset "custom chain input dispatch" begin
+        chain = Chain(CalibrationLayer(), Dense(1 => 1))
+        ps, st = Lux.setup(Xoshiro(1), chain)
+        ps = ComponentArray{Float64}(ps)
+        ps.layer_2.weight .= 1
+        ps.layer_2.bias .= 0
+        disc = PhysicsInformedNN(chain, GridTraining(0.25); init_params = ps, rng = Xoshiro(1))
+        prob = discretize(field_system, disc)
+        phi = NeuralPDE.trial_function(only(pinn_metadata(prob).networks), prob.u0)
+        @test phi(X) == first(Lux.apply(chain, X, ps, st))
+        input = ShiftedTrialMatrix(X)
+        @test phi(input) == first(Lux.apply(chain, input, ps, st))
+    end
 end
 
 optimization_reactant_loaded = try

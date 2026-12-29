@@ -3,6 +3,7 @@ using ADTypes: AutoEnzyme
 using Boltz.Layers: PeriodicEmbedding
 using ComponentArrays: ComponentArray
 using ForwardDiff: ForwardDiff
+using ModelingToolkitBase: getdefault
 using SymbolicIndexingInterface: getp
 
 function periodic_default_gradient(prob)
@@ -80,4 +81,17 @@ end
     residual = a .* sin_xs .+ b .* cos_xs .+ c .- xs
     gradient = (2.0f0 / length(xs)) .* [sum(residual .* sin_xs), sum(residual .* cos_xs), sum(residual)]
     @test periodic_default_gradient(prob) ≈ gradient
+
+    other_chain = Chain(PeriodicEmbedding([1], [π]), Dense(2, 1))
+    other_prob = discretize(
+        system,
+        PhysicsInformedNN(other_chain, GridTraining(0.25f0); init_params = ps, rng = Xoshiro(77))
+    )
+    net = only(pinn_metadata(prob).networks)
+    other_net = only(pinn_metadata(other_prob).networks)
+    @test typeof(getdefault(net.NN)) === typeof(getdefault(other_net.NN))
+    X = Float32[0.125 0.25]
+    @test NeuralPDE.trial_function(net, prob.u0)(X) ≈ a .* sin.(X) .+ b .* cos.(X) .+ c
+    @test NeuralPDE.trial_function(other_net, other_prob.u0)(X) ≈
+        a .* sin.(2 .* X) .+ b .* cos.(2 .* X) .+ c
 end
