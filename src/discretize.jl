@@ -311,16 +311,17 @@ end
 LuxCore.initialstates(::AbstractRNG, ::FixedStateLayer) = NamedTuple()
 
 @inline function (l::FixedStateLayer)(x, ps, st)
-    state = deepcopy(l.st)
+    state = l.st
+    if !isbits(state)
+        # Pass one reference to Enzyme when the state holds both values and buffers.
+        state = deepcopy(Ref(state))[]
+    end
     return first(@inline LuxCore.apply(l.layer, x, ps, state)), st
 end
 
 struct FixedStateVector{N, T} <: AbstractVector{T}
     values::NTuple{N, T}
 end
-
-# Frozen frequencies have no tangents when Enzyme differentiates through Lux state.
-Enzyme.EnzymeRules.inactive_type(::Type{<:FixedStateVector}) = true
 
 Base.size(::FixedStateVector{N}) where {N} = (N,)
 Base.getindex(x::FixedStateVector, i::Int) = x.values[i]
