@@ -49,13 +49,14 @@ as the other SciML discretizers (for example MethodOfLines.jl):
 
 ## Periodic inputs and stateful layers
 
-`PhysicsInformedNN` evaluates networks without layer state: every layer receives an
-empty state. Layers that keep data in their state are therefore not supported. This
-includes `Boltz.Layers.PeriodicEmbedding`, which stores its indices and periods there;
-with it, `solve` fails with ``type NamedTuple has no field `idxs` ``.
+`PhysicsInformedNN` starts each evaluation from the initialized Lux inference state.
+Changes to mutable state during a layer call are local to that evaluation. On the CPU,
+you can place `Boltz.Layers.PeriodicEmbedding` before the dense layers to encode
+periodic inputs. Use a backend such as `AutoEnzyme()` when every input to the Boltz
+embedding is periodic, since `AutoReactant()` can fail on its empty index selection.
 
-For periodic inputs, compute the embedding with a stateless `Lux.WrappedFunction` ahead
-of the `Dense` layers. The function receives a matrix with one column per point and one
+A stateless `Lux.WrappedFunction` can also compute the embedding ahead of the
+`Dense` layers. The function receives a matrix with one column per point and one
 row per argument of the dependent variable, in order (for `u(t, x)`, row 1 is `t` and
 row 2 is `x`). Replace each row that has period `L` by `sinpi.(2 .* row ./ L)` and
 `cospi.(2 .* row ./ L)`, pass the other rows through, and size the first `Dense` layer
