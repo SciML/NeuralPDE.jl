@@ -269,9 +269,9 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
   network). Defaults to `Lux.initialparameters` with `rng`.
 * `rng`: the random number generator for network initialization and collocation.
   `Xoshiro` and `MersenneTwister` supply distinct seeds for the initialization and
-  stochastic collocation streams. Explicit `TaskLocalRNG`, `RandomDevice`, and other
-  generators are used directly for network initialization and stochastic collocation.
-  Network initialization advances the supplied generator.
+  stochastic collocation streams. `TaskLocalRNG` (the default, `Random.default_rng()`),
+  `RandomDevice`, and other generators are used directly for network initialization and
+  stochastic collocation. Network initialization advances the supplied generator.
 * `resampling`: whether `solve` refreshes collocation points between iterations for
   Optimisers.jl rules and a strategy that resamples. Defaults to `true`. Set it to
   `false` to keep a fixed batch while allowing explicit calls to [`resample!`](@ref).
@@ -294,15 +294,15 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
 
 ## Reproducibility
 
-For `Xoshiro`, `MersenneTwister`, and the default generator, network initialization uses a
-fresh copy of the initialization stream for each call when `init_params` is omitted.
-With those generators, `symbolic_discretize(pdesys, disc)` followed by
-`discretize(pdesys, disc)` produces the same initial parameters (`u0`) and stochastic
-collocation points as `discretize(pdesys, disc)` alone from the same starting state.
+For `Xoshiro` and `MersenneTwister`, network initialization uses a fresh copy of the
+initialization stream for each call when `init_params` is omitted. With those generators,
+`symbolic_discretize(pdesys, disc)` followed by `discretize(pdesys, disc)` produces the same
+initial parameters (`u0`) and stochastic collocation points as `discretize(pdesys, disc)`
+alone from the same starting state.
 
 Pass `rng = Xoshiro(seed)` to reproduce the initial parameters and stochastic
-collocation points across discretizations. By default, `Random.default_rng()` supplies
-fresh seeds for each discretization. Seeding it before construction reproduces those seeds.
+collocation points across discretizations. When `rng` is omitted, `Random.default_rng()`
+is used directly so each discretization draws from and advances the task-local stream.
 
 ## Example
 
@@ -341,11 +341,9 @@ function PhysicsInformedNN(chain, strategy::AbstractTrainingStrategy; kwargs...)
     return _physics_informed_nn(true, chain, strategy; kwargs...)
 end
 
-struct _DefaultPINNRNG end
-
 function _physics_informed_nn(
         own_rng::Bool, chain, strategy::AbstractTrainingStrategy; init_params = nothing,
-        rng::Union{AbstractRNG, _DefaultPINNRNG} = _DefaultPINNRNG(),
+        rng::AbstractRNG = Random.default_rng(),
         derivative = FiniteDifferenceDerivative(),
         param_estim::Bool = false, additional_loss = nothing,
         boundary_policy::Symbol = :penalty, integral_alg = nothing, eval_points::Int = 100,
@@ -358,10 +356,7 @@ function _physics_informed_nn(
     )
     _check_integral_alg(integral_alg)
     chain = chain isa AbstractArray ? map(_to_lux, chain) : _to_lux(chain)
-    default_rng = rng isa _DefaultPINNRNG
-    rng = default_rng ? Random.default_rng() : rng
-    init_rng = own_rng && (default_rng || !(rng isa Union{Random.TaskLocalRNG, Random.RandomDevice})) ?
-        _owned_rng(rng) : nothing
+    init_rng = own_rng ? _owned_rng(rng) : nothing
     sampling_rng = init_rng === nothing ? rng : _owned_rng(rng)
     return PhysicsInformedNN(
         chain, strategy, init_params, sampling_rng, init_rng, ReentrantLock(), derivative,
@@ -369,7 +364,7 @@ function _physics_informed_nn(
     )
 end
 
-function _owned_rng(rng::Union{Random.TaskLocalRNG, Random.Xoshiro, Random.MersenneTwister})
+function _owned_rng(rng::Union{Random.Xoshiro, Random.MersenneTwister})
     seed = _rng_seed(rng)
     return Random.seed!(copy(rng), seed)
 end

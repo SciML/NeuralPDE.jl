@@ -257,10 +257,31 @@ function NeuralPDE.sample_points(
     return lb .+ (ub .- lb) .* rand(rng, length(lb), block.npoints), nothing
 end
 
-task_local_init(rng::Random.TaskLocalRNG, m, n) = rand(rng, Float32, m, n)
+task_local_init(rng::Random.TaskLocalRNG, m, n) = fill(0.25f0, m, n)
 device_init(rng::RandomDevice, m, n) = rand(rng, Float32, m, n)
 
-@testset "explicit RNG types reach initializers and samplers" begin
+@testset "RNG types reach initializers and samplers" begin
+    @testset "omitted default TaskLocalRNG" begin
+        layer = Dense(2, 1; use_bias = false, init_weight = task_local_init)
+        disc_init = PhysicsInformedNN(layer, GridTraining(0.1))
+        @test disc_init.rng === Random.default_rng()
+        @test disc_init.init_rng === nothing
+        @test discretize(pde_system, disc_init).u0 == Float32[0.25, 0.25]
+
+        disc_sample = PhysicsInformedNN(chain, TypedRNGTraining())
+        @test disc_sample.rng === Random.default_rng()
+        @test disc_sample.init_rng === nothing
+        p = discretize(pde_system, disc_sample)
+        block = first(pinn_metadata(p).blocks)
+        initial = copy(getp(p, block.xs)(p))
+        @test size(initial) == (2, 8)
+        @test all(0 .<= initial .<= 1)
+        resample!(p)
+        refreshed = getp(p, block.xs)(p)
+        @test size(refreshed) == (2, 8)
+        @test all(0 .<= refreshed .<= 1)
+        @test refreshed != initial
+    end
     for (rng, init_weight) in ((Random.default_rng(), task_local_init), (RandomDevice(), device_init))
         @testset "$(typeof(rng)) initializer" begin
             layer = Dense(2, 1; use_bias = false, init_weight)
@@ -270,6 +291,7 @@ device_init(rng::RandomDevice, m, n) = rand(rng, Float32, m, n)
             p = discretize(pde_system, disc)
             @test length(p.u0) == 2
             @test all(isfinite, p.u0)
+            init_weight === task_local_init && (@test p.u0 == Float32[0.25, 0.25])
         end
         @testset "$(typeof(rng)) sampler" begin
             disc = PhysicsInformedNN(chain, TypedRNGTraining(); rng)
