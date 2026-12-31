@@ -1,4 +1,5 @@
 using Zygote, ADTypes
+using ComponentArrays: ComponentArray, getaxes, getdata
 using SymbolicIndexingInterface: getp
 using Symbolics: build_function
 using SymbolicUtils: unwrap, BasicSymbolic, isconst, unwrap_const, iscall, arguments, operation
@@ -70,6 +71,21 @@ function test_device_pde(dev, DeviceArray)
         @test device_sol.original_sol.objective ≈ cpu_sol.original_sol.objective rtol = FD_RTOL
         @test device_sol[u(x, y)] isa Array
         @test device_sol[u(x, y)] ≈ cpu_sol[u(x, y)] rtol = FD_RTOL
+    end
+
+    @testset "init_params on $DeviceArray" begin
+        ps = Lux.initialparameters(Xoshiro(22), chain)
+        flat = ComponentArray(ps)
+        device_ps = map(layer -> map(dev, layer), ps)
+        device_flat = ComponentArray(dev(getdata(flat)), getaxes(flat))
+        @test getdata(device_flat) isa DeviceArray
+        reordered = NamedTuple{reverse(keys(ps))}(device_ps)
+        for init_params in (device_ps, device_flat, reordered, [device_flat])
+            init_disc = PhysicsInformedNN(chain, GridTraining(0.5); init_params)
+            init_prob = discretize(pde_system, init_disc; adtype = AutoZygote())
+            @test init_prob.u0 == collect(flat)
+            @test eltype(init_prob.u0) === Float32
+        end
     end
 
     @testset "resampling on $DeviceArray" begin
