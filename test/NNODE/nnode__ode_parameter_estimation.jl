@@ -68,3 +68,30 @@ end
             "Pass a numeric vector such as [a, b] as the ODEProblem parameters."
     ) solve(prob, alg; verbose = false, maxiters = 1)
 end
+
+@testset "NNODE ModelingToolkit parameter estimation" begin
+    using Random, Lux, OptimizationOptimJL, LineSearches
+    using Optim: BFGS
+    using ModelingToolkit: t_nounits as t, D_nounits as D
+
+    @variables y(t)
+    @parameters rate fixed_gain [tunable = false]
+    @mtkcompile sys = System([D(y) ~ rate * fixed_gain], t)
+    prob = ODEProblem{false}(sys, [y => 0.0, rate => 0.5, fixed_gain => 2.0], (0.0, 1.0))
+
+    ts = 0.0:0.25:1.0
+    data = 3 .* ts
+    additional_loss(phi, θ) = sum(abs2, vec(phi(ts, θ)) .- data)
+    chain = Chain(Scale(1))
+    ps, _ = Lux.setup(MersenneTwister(100), chain) |> f64
+    opt = BFGS(linesearch = BackTracking())
+
+    @testset "$strategy" for strategy in (GridTraining(0.25), nothing, QuadratureTraining())
+        alg = NNODE(chain, opt, ps; strategy, param_estim = true, additional_loss)
+        sol = solve(prob, alg; abstol = 1.0e-12, maxiters = 100, saveat = ts, tstops = ts)
+        @test only(sol.k.u.p) ≈ 1.5 atol = 1.0e-5
+        @test only(sol.u[end]) ≈ 3.0 atol = 1.0e-5
+        @test prob.ps[rate] == 0.5
+        @test prob.ps[fixed_gain] == 2.0
+    end
+end

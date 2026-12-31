@@ -86,7 +86,10 @@ standard `ODEProblem`.
                     Defaults to `false`. GPU execution enables batched evaluation
                     automatically.
 * `param_estim`: Boolean to indicate whether parameters of the differential equations are
-                 learnt along with parameters of the neural network.
+                 learnt along with parameters of the neural network. For ModelingToolkit
+                 problems, only tunable parameters are estimated, and `sol.k.u.p` follows
+                 the order returned by
+                 `SciMLStructures.canonicalize(SciMLStructures.Tunable(), prob.p)`.
 * `strategy`: The training strategy used to choose the points for the evaluations.
               Default of `nothing` means that `QuadratureTraining` with QuadGK is used if no
               `dt` is given, and `GridTraining` is used with `dt` if given.
@@ -322,8 +325,19 @@ function generate_loss(
         return [abs2(inner_loss(phi, f, autodiff, t, θ, p, param_estim)) for t in ts]
     end
 
+    batch_integrand = if param_estim && SciMLBase.unwrap_parameters(p) isa MTKParameters
+        midpoint = tspan[1] / 2 + tspan[2] / 2
+        function (ts, θ)
+            # Cubature probes the output type with an empty batch.
+            isempty(ts) && return typeof(integrand(midpoint, θ))[]
+            return integrand(ts, θ)
+        end
+    else
+        integrand
+    end
+
     function loss(θ, _)
-        intf = BatchIntegralFunction(integrand, max_batch = strategy.batch)
+        intf = BatchIntegralFunction(batch_integrand, max_batch = strategy.batch)
         intprob = IntegralProblem(intf, (tspan[1], tspan[2]), θ)
         sol = solve(
             intprob, strategy.quadrature_alg; strategy.abstol,
@@ -526,7 +540,16 @@ function SciMLBase.__solve(
     (recursive_eltype(init_params) <: Complex && alg.strategy isa QuadratureTraining) &&
         error("QuadratureTraining cannot be used with complex parameters. Use other strategies.")
 
-    init_params = if alg.param_estim
+    model_params = SciMLBase.unwrap_parameters(p)
+    rhs, ode_params = if param_estim && model_params isa MTKParameters
+        tunables, repack, _ = SciMLStructures.canonicalize(SciMLStructures.Tunable(), model_params)
+        isempty(tunables) && throw(ArgumentError("NNODE parameter estimation requires tunable ODE parameters."))
+        (u, values, t) -> f(u, repack(values), t), tunables
+    else
+        f, p
+    end
+
+    init_params = if param_estim
         if p isa Tuple
             throw(
                 ArgumentError(
@@ -536,7 +559,7 @@ function SciMLBase.__solve(
             )
         end
 
-        ComponentArray(; depvar = init_params, p)
+        ComponentArray(; depvar = init_params, p = ode_params)
     else
         ComponentArray(; depvar = init_params)
     end
@@ -557,7 +580,7 @@ function SciMLBase.__solve(
         alg.strategy
     end
 
-    inner_f = generate_loss(strategy, phi, f, autodiff, tspan, p, batch, ode_batch_eval, param_estim)
+    inner_f = generate_loss(strategy, phi, rhs, autodiff, tspan, p, batch, ode_batch_eval, param_estim)
 
     if !isempty(dataset) &&
             (length(dataset) < 3 || !(dataset isa Vector{<:Vector{<:AbstractFloat}}))
@@ -572,7 +595,7 @@ function SciMLBase.__solve(
 
     n_output = length(u0)
     L2lossData = generate_L2lossData(dataset, phi, n_output)
-    L2loss2 = generate_L2loss2(f, autodiff, dataset, phi, n_output)
+    L2loss2 = generate_L2loss2(rhs, autodiff, dataset, phi, n_output)
 
     # Creates OptimizationFunction Object from total_loss
     function total_loss(θ, _)
@@ -589,7 +612,7 @@ function SciMLBase.__solve(
         if tstops !== nothing
             num_tstops_points = length(tstops)
             tstops_loss_func = evaluate_tstops_loss(
-                phi, f, autodiff, tstops, p, batch, param_estim
+                phi, rhs, autodiff, tstops, p, batch, param_estim
             )
             tstops_loss = tstops_loss_func(θ, phi)
             if strategy isa GridTraining

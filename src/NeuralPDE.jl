@@ -33,6 +33,7 @@ using SciMLBase: SciMLBase, BatchIntegralFunction, DAEProblem, IntegralProblem,
     ReturnCode, SDEProblem, discretize, init, isinplace, remake, solve,
     symbolic_discretize
 using SciMLPublic: @public
+using SciMLStructures: SciMLStructures
 using SciMLLogging: SciMLLogging, @SciMLMessage, @verbosity_specifier, AbstractVerbosityPreset,
     AbstractVerbositySpecifier, All, Detailed, ErrorLevel, InfoLevel, MessageLevel, Minimal, None, Silent,
     Standard
@@ -44,7 +45,7 @@ using Zygote: Zygote
 # Symbolic Stuff
 using ModelingToolkit: ModelingToolkit
 using ModelingToolkitBase: ModelingToolkitBase, @mtkcompile, @named, @parameters, complete,
-    PDESystem, ProblemTypeCtx, System, get_bcs, get_domain, get_dvs, get_eqs, get_ivs,
+    MTKParameters, PDESystem, ProblemTypeCtx, System, get_bcs, get_domain, get_dvs, get_eqs, get_ivs,
     get_ps, getdefault, initial_conditions, mtkcompile, setdefault, tovar, unknowns
 using Symbolics: Symbolics, Differential, Equation, Integral, arguments, iscall, Num, operation,
     wrap, @register_symbolic, @variables
