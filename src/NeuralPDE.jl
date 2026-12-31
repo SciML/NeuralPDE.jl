@@ -110,7 +110,6 @@ const cdev = CPUDevice()
 
 @inline safe_expand(dev, x) = dev(x)
 @inline safe_expand(::CPUDevice, x::AbstractRange) = x
-@inline safe_collect(dev, x::AbstractRange) = dev(collect(x))
 
 include("eltype_matching.jl")
 
