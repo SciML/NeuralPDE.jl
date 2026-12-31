@@ -79,9 +79,13 @@ standard `ODEProblem`.
            network is applied at a row vector of values `t` simultaneously, i.e. it's the
            batch size for the neural network evaluations. This requires a neural network
            compatible with batched data. `false` means which means the application of the
-           neural network is done at individual time points one at a time. This is not
-           applicable to `QuadratureTraining` where `batch` is passed in the `strategy`
-           which is the number of points it can parallelly compute the integrand.
+           neural network is done at individual time points one at a time. With
+           `QuadratureTraining`, the network is applied to all quadrature nodes of an
+           integrand call at once only if `batch` is `true`, the parameters are on the
+           CPU, `u0` is a `Number` or a `Vector`, and `chain` consists of stateless
+           columnwise layers: `Lux.Dense` with a standard elementwise activation, or a
+           `Lux.Chain` of such layers. All other cases evaluate the network one time at
+           a time. `f` is always called one time at a time with `QuadratureTraining`.
 * `ode_batch_eval`: Whether the ODE right-hand side accepts batched state and time arrays.
                     Defaults to `false`. GPU execution enables batched evaluation
                     automatically.
@@ -163,13 +167,15 @@ Internal struct, used for representing the ODE solution as a neural network in a
 respects boundary conditions, i.e. `phi(t) = u0 + t*NN(t)`.
 """
 @concrete struct ODEPhi
+    columnwise::Bool
     u0
     t0
     smodel <: StatefulLuxLayer
 end
 
 function ODEPhi(model::AbstractLuxLayer, t0::Number, u0, st)
-    return ODEPhi(u0, t0, StatefulLuxLayer{true}(model, nothing, st))
+    smodel = StatefulLuxLayer{true}(model, nothing, st)
+    return ODEPhi(is_columnwise(model), u0, t0, smodel)
 end
 
 function generate_phi_θ(chain::AbstractLuxLayer, t, u0, ::Nothing)
@@ -307,6 +313,39 @@ function inner_loss(
     return sum(abs2, fs .- dxdtguess) / length(t)
 end
 
+# Layers known to act on each column of a batch independently and to keep no state.
+is_columnwise(::AbstractLuxLayer) = false
+function is_columnwise(layer::Dense)
+    allowed_activations = (
+        identity, sin, cos, exp, tanh, Lux.tanh_fast, Lux.sigmoid,
+        Lux.sigmoid_fast, Lux.relu, Lux.leakyrelu, Lux.elu, Lux.celu,
+        Lux.selu, Lux.gelu, Lux.swish, Lux.mish, Lux.softplus, Lux.softsign,
+    )
+    return any(a -> layer.activation === a, allowed_activations)
+end
+is_columnwise(chain::Chain) = all(is_columnwise, chain.layers)
+
+time_slice(::ODEPhi{<:Number}, x, i) = x[i]
+time_slice(::ODEPhi, x, i) = x[:, i]
+
+# Equal to `abs2(inner_loss(...))` at each time, with one network call for all of `ts`.
+# `f` is still called one time at a time.
+function quadrature_residuals(
+        phi::ODEPhi, f::F, autodiff::Bool, ts::AbstractVector, θ, p
+    ) where {F}
+    out = phi(ts, θ)
+    dxdtguess = if autodiff
+        ForwardDiff.derivative(h -> phi(ts .+ h, θ), zero(eltype(ts)))
+    else
+        ϵ = sqrt(max(eps(eltype(ts)), eps(real(eltype(θ)))))
+        (phi(ts .+ ϵ, θ) .- out) ./ ϵ
+    end
+    return map(eachindex(ts)) do i
+        fs = f(time_slice(phi, out, i), p, ts[i])
+        abs2(sum(abs2, time_slice(phi, dxdtguess, i) .- fs))
+    end
+end
+
 """
     generate_loss(strategy, phi, f, autodiff, tspan, p, batch, param_estim)
 
@@ -318,7 +357,14 @@ function generate_loss(
     )
     integrand(t::Number, θ) = abs2(inner_loss(phi, f, autodiff, t, θ, p, param_estim))
 
+    batchable = batch && phi.columnwise && phi.u0 isa Union{Number, Vector}
+
     function integrand(ts, θ)
+        # This includes the empty `ts` with which Integrals.jl probes the output type.
+        if batchable && length(ts) > 1 && safe_get_device(θ) == cdev
+            p_ = param_estim ? θ.p : p
+            return quadrature_residuals(phi, f, autodiff, ts, θ, p_)
+        end
         return [abs2(inner_loss(phi, f, autodiff, t, θ, p, param_estim)) for t in ts]
     end
 
