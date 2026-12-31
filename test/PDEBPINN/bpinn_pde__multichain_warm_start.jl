@@ -57,3 +57,34 @@ NeuralPDE.resamples(::CountingWarmStartTraining) = true
             posterior.(sol.original.samples) rtol = 1.0e-8
     end
 end
+
+@testset "Warm start disabling resampling preserves the RNG streams for $discretizer" for discretizer in (
+        BayesianPINN, PhysicsInformedNN,
+    )
+    @parameters t
+    @variables u(..)
+    Dt = Differential(t)
+    @named sys = PDESystem(
+        Dt(u(t)) ~ t, [u(0.0) ~ 0.0],
+        [t ∈ Interval(0.0, 1.0)], [t], [u(t)]
+    )
+    function run_warm(resampling)
+        Random.seed!(100)
+        chain = Lux.Chain(Lux.Dense(1, 1))
+        strategy = StochasticTraining(4)
+        disc = if discretizer === BayesianPINN
+            discretizer(chain, strategy; resampling)
+        else
+            discretizer(chain, strategy; rng = Xoshiro(100), resampling)
+        end
+        sol = ahmc_bayesian_pinn_pde(
+            sys, disc; nchains = 1, draw_samples = 6, numensemble = 2,
+            pretrain_iters = 2, verbose = false, saveats = [0.5], phystd = [0.3], bcstd = [0.3]
+        )
+        return (
+            samples = sol.original.samples,
+            log_density = [stat.log_density for stat in sol.original.statistics],
+        )
+    end
+    @test run_warm(true) == run_warm(false)
+end

@@ -50,8 +50,8 @@ end
         Differential(x)(u(x)) ~ x, [u(0.0) ~ 0.0],
         [x ∈ Interval(0.0, 1.0)], [x], [u(x)]
     )
-    function problem(strategy; problem_options = (;), kwargs...)
-        disc = PhysicsInformedNN(Chain(Dense(1, 1)), strategy; rng = Xoshiro(1), kwargs...)
+    function problem(strategy; problem_options = (;), rng = Xoshiro(1), kwargs...)
+        disc = PhysicsInformedNN(Chain(Dense(1, 1)), strategy; rng, kwargs...)
         return discretize(sys, disc; adtype = AutoForwardDiff(), problem_options...)
     end
     get_points(prob) = getp(prob, first(pinn_metadata(prob).blocks).xs)
@@ -178,10 +178,11 @@ end
     end
 
     @testset "Adam best-iterate replay" begin
-        prob = problem(StochasticTraining(8))
+        prob = problem(StochasticTraining(8); rng = Xoshiro(11))
         points = get_points(prob)
         batches = Matrix{Float64}[]
         iterations = Int[]
+        losses = Float64[]
         objective(u, X) = mean(abs2, u[1] .- X) + abs2(u[2])
         record_replay = function (state, loss)
             X = points(state.p)
@@ -190,10 +191,12 @@ end
             @test state.grad ≈ [2 * (w - mean(X)), 2b] atol = 1.0e-9
             push!(batches, copy(X))
             push!(iterations, state.iter)
+            push!(losses, loss)
             return false
         end
         sol = solve(prob, Adam(0.01); maxiters = 2, callback = record_replay, wrap = Val(false))
         @test iterations == [1, 2, 2]
+        @test losses[1] < losses[2]
         @test batches[2] != batches[1]
         @test batches[end] == batches[1]
         @test points(prob) == batches[end]
