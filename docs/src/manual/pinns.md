@@ -188,6 +188,28 @@ accuracy still need checking. A finite penalty can trade boundary error for a sm
 PDE residual when the trial space cannot represent the PDE solution. If both residuals
 can vanish simultaneously, the two policies can share a minimizer.
 
+## Precision of residual derivatives
+
+By default, `FiniteDifferenceDerivative()` approximates input derivatives using
+central finite differences. Automatic differentiation with respect to the network
+weights then differentiates that stencil. For example, the second-derivative
+stencil computes `(u(x + h) + u(x - h) - 2u(x)) / h^2`. A parameter JVP
+applies the same stencil to the parameter tangents of the three network
+evaluations. Subtracting nearly equal tangents and dividing by `h^2` can amplify
+roundoff, even with Float64 weights and collocation points. At the default
+Float64 second-derivative step, `h = eps(Float64)^(1/4)`, roundoff of order
+`eps(Float64)` in unit-scale tangents can contribute errors of order
+`eps(Float64) / h^2 ≈ 1.5e-8`. A value-only boundary residual has no such
+stencil, so its parameter JVP can agree much more closely with a
+Jacobian-vector product formed from the full Jacobian.
+
+The direct JVP and the full-Jacobian product combine the tangent contributions
+in different orders. Their agreement alone does not establish accuracy. When
+checking accuracy, compare each with an analytic reference or a higher-precision
+evaluation. A larger stencil step can reduce roundoff at the cost of increased
+truncation error. For supported networks and PDE expressions, the Enzyme spatial
+backend below avoids this finite-difference trade-off.
+
 ## Spatial derivatives with Enzyme
 
 Select `derivative = EnzymeForwardDerivative()` when constructing
