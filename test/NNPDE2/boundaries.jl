@@ -49,3 +49,22 @@ end
     @test_throws ArgumentError PhysicsInformedNN(chain, WeightedIntervalTraining([1.0], 10)) |>
         d -> symbolic_discretize(integral_system, d)
 end
+
+@testset "GridTraining pins from nested boundary calls" begin
+    @parameters x y
+    @variables u(..)
+    Dx = Differential(x)
+    Dy = Differential(y)
+    eq = Dx(u(x, y)) + Dy(u(x, y)) ~ 0.0
+    bcs = [u(u(0.0, y), y) ~ 0.0]
+    domains = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    @named pde_system = PDESystem(eq, bcs, domains, [x, y], [u(x, y)])
+    chain = Chain(Dense(2, 4, σ), Dense(4, 1))
+    disc = PhysicsInformedNN(chain, GridTraining(0.5); rng = Xoshiro(1))
+    md = pinn_metadata(symbolic_discretize(pde_system, disc))
+    pde_block = md.blocks[1]
+    @test 0.0 in pde_block.pinned[1]
+    @test isempty(pde_block.pinned[2])
+    X, _ = NeuralPDE.sample_points(disc.strategy, pde_block, Xoshiro(1))
+    @test !(0.0 in X[1, :])
+end
