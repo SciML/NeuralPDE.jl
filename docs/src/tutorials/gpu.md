@@ -14,8 +14,8 @@ Keep the element type of all arrays unchanged when transferring them. The
 finite-difference step is fixed when `discretize` builds the problem, using the
 precision of `init_params` (Float64 by default). Changing to Float32 in `remake`
 can produce inaccurate derivatives and losses; use Float32 `init_params` before
-`discretize` if Float32 training is required. `gpu_device()` preserves precision,
-whereas `CUDA.cu` converts Float64 arrays to Float32.
+`discretize` if Float32 training is required. `CuArray` preserves precision,
+whereas `gpu_device()` and `CUDA.cu` convert Float64 arrays to Float32 by default.
 
 ```@example gpu_setup
 using NeuralPDE, Lux, OptimizationOptimisers, Zygote
@@ -51,18 +51,17 @@ The remaining steps require a CUDA-capable GPU:
 
 ```julia
 using LuxCUDA
-const gpud = gpu_device()
 
 # Move the weights and every collocation matrix to the GPU.
 md = pinn_metadata(prob)
 gpu_parameters = [
-    block.xs => gpud(getp(prob, block.xs)(prob)) for block in md.blocks if block.xs !== nothing
+    block.xs => CuArray(getp(prob, block.xs)(prob)) for block in md.blocks if block.xs !== nothing
 ]
 append!(
     gpu_parameters, [
-        block.w => gpud(getp(prob, block.w)(prob)) for block in md.blocks if block.w !== nothing
+        block.w => CuArray(getp(prob, block.w)(prob)) for block in md.blocks if block.w !== nothing
     ]
 )
-prob = remake(prob; u0 = gpud(prob.u0), p = gpu_parameters)
+prob = remake(prob; u0 = CuArray(prob.u0), p = gpu_parameters)
 sol = solve(prob, Adam(1.0e-2); maxiters = 2500)
 ```
