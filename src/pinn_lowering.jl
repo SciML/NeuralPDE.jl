@@ -68,9 +68,11 @@ function lower_depvar(ex, ctx::LoweringContext, shift, directions = nothing)
         a = unwrap(a)
         if _isnumber(a)
             c = ctx.eltype(_number(a))
-            # Literal arguments translate along their slot in a derivative stencil.
+            # Literal arguments translate along their slot unless composition mode is selected.
             slot = unwrap(net.args[j])
-            haskey(ctx.iv_global, slot) && (c += shift[ctx.iv_global[slot]])
+            if !(ctx.derivative isa FiniteDifferenceDerivative && ctx.derivative.composition)
+                haskey(ctx.iv_global, slot) && (c += shift[ctx.iv_global[slot]])
+            end
             return _constant_input_row(ctx, net, c)
         end
         r = lower(a, ctx, shift)
