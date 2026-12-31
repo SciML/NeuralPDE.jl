@@ -52,10 +52,12 @@ AdvancedHMC = "0bf59076-c3b1-5ca4-86bd-e02cd72cde3d"
 LogDensityProblems = "6fdf6af0-433a-55f7-b3ed-c6c6e0b8df7c"
 MCMCChains = "c7f686f2-ff18-58e9-bc7b-31028e88f75d"
 OptimizationReactant = "b4ab1876-06ab-4488-8836-d3361eb886f2"
+Reactant = "3c362404-f566-11ee-1572-e11a4b42c853"
 
 [extensions]
 NeuralPDEBPINNExt = ["AdvancedHMC", "LogDensityProblems", "MCMCChains"]
 NeuralPDEOptimizationReactantExt = ["OptimizationReactant"]
+NeuralPDEReactantExt = ["Reactant"]
 
 [compat]
 ADTypes = "1.22.0"
@@ -107,6 +109,7 @@ OrdinaryDiffEq = "7"
 Printf = "1.10"
 QuasiMonteCarlo = "0.3.5, 0.4, 0.5"
 Random = "1.10"
+Reactant = "0.2.310"
 RecursiveArrayTools = "4.3.1"
 RuntimeGeneratedFunctions = "0.5.19"
 SafeTestsets = "0.1"

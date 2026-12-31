@@ -1,0 +1,12 @@
+[deps]
+CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
+LuxCUDA = "d0bbae9a-e099-4d5b-a835-1c6931763bda"
+OptimizationReactant = "b4ab1876-06ab-4488-8836-d3361eb886f2"
+Reactant = "3c362404-f566-11ee-1572-e11a4b42c853"
+
+[compat]
+CUDA = "6"
+LuxCUDA = "0.3.3"
+OptimizationReactant = "0.1"
+Reactant = "0.2.310"
+julia = "1.10"
