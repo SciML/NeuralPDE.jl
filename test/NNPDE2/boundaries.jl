@@ -1,4 +1,5 @@
 include(joinpath(@__DIR__, "..", "helpers", "pinn_setup.jl"))
+using SymbolicIndexingInterface: getp
 
 @testset "periodic boundary condition (issue #469)" begin
     @parameters t x
@@ -21,6 +22,24 @@ include(joinpath(@__DIR__, "..", "helpers", "pinn_setup.jl"))
     xs = 0:0.1:1
     @test maximum(abs, [sol(ti, xi; dv = u(t, x)) - analytic(ti, xi) for ti in ts, xi in xs]) < 0.1
     @test maximum(abs, [sol(ti, 0.0; dv = u(t, x)) - sol(ti, 1.0; dv = u(t, x)) for ti in ts]) < 0.05
+end
+
+@testset "nested boundary literal pins GridTraining coordinates" begin
+    @parameters x y
+    @variables u(..)
+    Dx = Differential(x)
+    Dy = Differential(y)
+    eq = Dx(u(x, y)) + Dy(u(x, y)) ~ 0
+    bcs = [u(u(0, y), y) ~ 0.0]
+    domains = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    @named pde_system = PDESystem(eq, bcs, domains, [x, y], [u(x, y)])
+    chain = Chain(Dense(2, 4, σ), Dense(4, 1))
+    disc = PhysicsInformedNN(chain, GridTraining(0.5); rng = Xoshiro(1))
+    prob = discretize(pde_system, disc)
+    pde_block = pinn_metadata(prob).blocks[1]
+    @test 0.0 in pde_block.pinned[1]
+    X = getp(prob, pde_block.xs)(prob)
+    @test !(0.0 in X[1, :])
 end
 
 @testset "boundary conditions as constraints" begin
