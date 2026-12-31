@@ -38,7 +38,7 @@ chains = [Chain(Dense(1, n, σ), Dense(n, n, σ), Dense(n, n, σ), Dense(n, 1)) 
 
 We will add another loss term based on the data that we have to optimize the parameters.
 
-Here we simply calculate the solution of the Lorenz system with [OrdinaryDiffEq.jl](https://docs.sciml.ai/DiffEqDocs/stable/tutorials/ode_example/#Example-2:-Solving-Systems-of-Equations) based on the adaptivity of the ODE solver. This is used to introduce non-uniformity to the time series.
+We solve the Lorenz system using [OrdinaryDiffEq.jl](https://docs.sciml.ai/DiffEqDocs/stable/tutorials/ode_example/#Example-2:-Solving-Systems-of-Equations) with adaptive time stepping. We then evaluate the solution at uniformly spaced time points to generate the observation data used in the additional loss term.
 
 ```@example param_estim
 function lorenz!(du, u, p, t)
