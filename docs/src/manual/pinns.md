@@ -244,9 +244,9 @@ scalar arguments (`u(t, x + 1)`, `u(2x)`, `u(t, 1 - x)`, including nested forms)
 through [`nn_vcat`](@ref NeuralPDE.nn_vcat) so each argument becomes a `1 × n` row of the
 network input, evaluated at the collocation points of the declared independent variables
 (`u(t, x + 1)` is evaluated at the shifted points, which may leave the declared interval
-of `x`). Such an argument needs no domain of its own: an infinite one is declared for the
-discretization only, the `PDESystem` you pass in is never modified, and a declared
-independent variable without a domain is still reported as missing.
+of `x`). Such an argument needs no domain of its own: the network inputs and their domains
+come from the signature declared for the dependent variable, `u(t, x)`, and an independent
+variable of that signature without a domain is reported as missing.
 
 Derivatives of general calls follow the plain-call convention of the finite-difference
 backend: the shift of `Differential(x)` translates every argument that contains `x`

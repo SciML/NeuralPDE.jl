@@ -265,8 +265,8 @@ end
 end
 
 @testset "a derivative at a pinned literal next to an integral of the same scaled call" begin
-    # Exact network u(a, b) = 0.7a + 1.1b + 0.3. Only `x` and `y` are declared: the domain
-    # of the auxiliary argument `2y` is synthesized for the discretization only. The
+    # Exact network u(a, b) = 0.7a + 1.1b + 0.3. Only `x` and `y` are declared: the
+    # composed argument `2y` resolves through `y` without an auxiliary domain. The
     # derivative translates the literal slot like a plain call, `Dx(u(0, 2y)) = ∂u/∂a = 0.7`,
     # and the integral of the τ-independent integrand over [0, 1] is `u(0, 2y) = 2.2y + 0.3`.
     @parameters x y τ
