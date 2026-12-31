@@ -488,10 +488,6 @@ function SciMLBase.__solve(
 
     if !(chain isa AbstractLuxLayer)
         error("Only Lux.AbstractLuxLayer neural networks are supported")
-
-        if !(chain isa DeepONet) || !(chain isa Chain)
-            error("Only DeepONet and Chain neural networks are supported with PINO ODE")
-        end
     end
 
     phi, init_params = generate_pino_phi_θ(chain, init_params, rng)
