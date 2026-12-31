@@ -258,7 +258,9 @@ network and lowers the PDE residuals and boundary conditions into an optimizatio
 
 * `chain`: a Lux layer, or a vector with one Lux layer per dependent variable of the
   `PDESystem`. A single layer with several dependent variables is treated as one shared
-  network whose `i`-th output is the `i`-th dependent variable.
+  network whose `i`-th output is the `i`-th dependent variable. Every evaluation starts
+  from the initialized Lux inference state and uses the network parameter element type
+  for floating-point state arrays.
 * `strategy`: the [`AbstractTrainingStrategy`](@ref) that chooses the collocation points
   and the reduction of the pointwise residuals.
 

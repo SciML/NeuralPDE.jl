@@ -1,7 +1,42 @@
 include(joinpath(@__DIR__, "..", "helpers", "pinn_setup.jl"))
+using Boltz.Layers: PeriodicEmbedding
 using ModelingToolkitBase: get_domain, get_ps, getdefault
+using ModelingToolkitNeuralNets: get_network
 using SymbolicIndexingInterface: getu, getp
 using Zygote, ForwardDiff, Enzyme, LinearAlgebra, Statistics, ADTypes, ComponentArrays
+
+struct CalibrationLayer <: Lux.AbstractLuxLayer end
+Lux.initialstates(::AbstractRNG, ::CalibrationLayer) = (; bias = Float32[0.125])
+(::CalibrationLayer)(x, p, ::NamedTuple{()}) = (x .+ 0.125f0, (;))
+(::CalibrationLayer)(x, p, st::NamedTuple{(:bias,), Tuple{Vector{T}}}) where {T} =
+    (x .+ st.bias, st)
+
+struct ScratchLayer{T} <: Lux.AbstractLuxLayer
+    buffer::Vector{T}
+end
+Lux.initialstates(::AbstractRNG, layer::ScratchLayer) =
+    (; writer = layer.buffer, reader = layer.buffer)
+function (::ScratchLayer)(x, p, st)
+    st.writer[1] += 1
+    return x .+ st.reader[1], st
+end
+
+struct TrainingFlagLayer{F} <: Lux.AbstractLuxLayer
+    training::F
+end
+Lux.initialstates(::AbstractRNG, layer::TrainingFlagLayer) = (; layer.training)
+function (layer::TrainingFlagLayer)(x, p, st)
+    return (in_training_mode(layer.training, st.training) ? x .+ 1 : x), st
+end
+in_training_mode(::Bool, training) = training
+in_training_mode(::Val, ::Val{training}) where {training} = training
+
+struct ShiftedTrialMatrix{T} <: AbstractMatrix{T}
+    values::Matrix{T}
+end
+Base.size(x::ShiftedTrialMatrix) = size(x.values)
+Base.getindex(x::ShiftedTrialMatrix, i::Int, j::Int) = x.values[i, j]
+Lux.apply(chain::Chain, x::ShiftedTrialMatrix, p, st) = Lux.apply(chain, x.values .+ 2, p, st)
 
 @parameters x y
 @variables u(..)
@@ -232,6 +267,129 @@ end
     @test_throws "has the fields" discretize(
         pde_system, PhysicsInformedNN(chain, GridTraining(0.1); init_params = (; nt.layer_1))
     )
+end
+
+@testset "initialized Lux state and intermediate metadata" begin
+    @parameters s
+    @variables v(..)
+    @named field_system = PDESystem(
+        [v(s) ~ s], [v(0.0) ~ 0.0], [s ∈ Interval(0.0, 1.0)], [s], [v(s)]
+    )
+    chain = Chain(
+        PeriodicEmbedding([1], [2π]),
+        WrappedFunction(x -> (x, nothing)),
+        WrappedFunction(x -> (; data = first(x), mode = :inference)),
+        WrappedFunction(x -> x.data),
+        Dense(2, 1)
+    )
+    ps, st = Lux.setup(Xoshiro(4), chain)
+    prob = discretize(
+        field_system,
+        PhysicsInformedNN(chain, GridTraining(0.25); init_params = ps, rng = Xoshiro(4))
+    )
+    net = only(pinn_metadata(prob).networks)
+    model = get_network(getdefault(net.NN))
+    @test eltype(prob.u0) == Float32
+    @test isbits(model.st)
+    @test eltype(model.st.layer_1.k) == Float32
+    @test model.st.layer_1.idxs.val == st.layer_1.idxs.val
+    X = Float32[0.25 0.5 0.75]
+    st32 = merge(st, (; layer_1 = merge(st.layer_1, (; k = Float32.(st.layer_1.k)))))
+    @test NeuralPDE.trial_function(net, prob.u0)(X) ≈ first(Lux.apply(chain, X, ps, st32))
+    @test isfinite(prob.f(prob.u0, prob.p))
+    @test prob.f.adtype isa AutoEnzyme
+    g_default = Ref{typeof(prob.u0)}()
+    solve(
+        prob, Adam(0.001); maxiters = 1, callback = function (state, l)
+            g_default[] = copy(state.grad)
+            return false
+        end
+    )
+    @test g_default[] ≈ ForwardDiff.gradient(w -> prob.f(w, prob.p), prob.u0)
+
+    rnn = Chain(RNNCell(1 => 1, identity), WrappedFunction(first))
+    rprob = discretize(field_system, PhysicsInformedNN(rnn, GridTraining(0.25); rng = Xoshiro(5)))
+    rnet = only(pinn_metadata(rprob).networks)
+    rps, rst = Lux.setup(Xoshiro(5), rnn)
+    phi = NeuralPDE.trial_function(rnet, rprob.u0)
+    X64 = Float64.(X)
+    @test phi(X64) ≈ first(Lux.apply(rnn, X64, ComponentArray{Float64}(rps), rst))
+end
+
+@testset "nonperiodic vector state keeps its Lux dispatch" begin
+    @parameters s
+    @variables v(..)
+    @named calibration_system = PDESystem(
+        [v(s) ~ s], [], [s ∈ Interval(0.0, 1.0)], [s], [v(s)]
+    )
+    chain = Chain(CalibrationLayer(), Dense(1 => 1))
+    prob = discretize(
+        calibration_system,
+        PhysicsInformedNN(chain, GridTraining(0.25); init_params = [2.0, 0.125], rng = Xoshiro(1))
+    )
+    net = only(pinn_metadata(prob).networks)
+    model = get_network(getdefault(net.NN))
+    @test model.st.layer_1.bias isa Vector{Float64}
+    phi = NeuralPDE.trial_function(net, prob.u0)
+    @test phi([0.25 1.0]) ≈ [0.875 2.375]
+    @test prob.f(prob.u0, prob.p) ≈ 0.890625
+end
+
+@testset "fixed Lux inference state" begin
+    @parameters s
+    @variables v(..)
+    @named field_system = PDESystem(
+        [v(s) ~ s], [], [s ∈ Interval(0.0, 1.0)], [s], [v(s)]
+    )
+    X = [0.25 0.5]
+
+    @testset "mutable state is local to each evaluation ($T)" for T in (Float32, Float64)
+        buffer = Float32[0]
+        chain = Chain(ScratchLayer(buffer), Dense(1 => 1))
+        disc = PhysicsInformedNN(chain, GridTraining(0.25); init_params = T[1, 0], rng = Xoshiro(1))
+        prob = discretize(field_system, disc)
+        phi = NeuralPDE.trial_function(only(pinn_metadata(prob).networks), prob.u0)
+        points = T.(X)
+        @test phi(points) == points .+ 1
+        @test [prob.f(prob.u0, prob.p) for _ in 1:3] == [1, 1, 1]
+        @test phi(points) == points .+ 1
+        @test buffer == [0]
+        buffer[1] = 8
+        @test phi(points) == points .+ 1
+    end
+
+    @testset "training flag $(typeof(training))" for (training, inference) in (
+            (true, false), (Val(true), Val(false)),
+        )
+        chain = Chain(TrainingFlagLayer(training), Dense(1 => 1))
+        ps, st = Lux.setup(Xoshiro(1), chain)
+        ps = ComponentArray{Float64}(ps)
+        ps.layer_2.weight .= 1
+        ps.layer_2.bias .= 0
+        inference_state = merge(st, (; layer_1 = (; training = inference)))
+        disc = PhysicsInformedNN(chain, GridTraining(0.25); init_params = ps, rng = Xoshiro(1))
+        prob = discretize(field_system, disc)
+        md = pinn_metadata(prob)
+        phi = NeuralPDE.trial_function(only(md.networks), prob.u0)
+        points = getp(prob, only(md.blocks).xs)(prob)
+        expected = first(Lux.apply(chain, points, ps, inference_state))
+        @test prob.f(prob.u0, prob.p) == mean(abs2, expected .- points)
+        @test phi(X) == first(Lux.apply(chain, X, ps, inference_state))
+    end
+
+    @testset "custom chain input dispatch" begin
+        chain = Chain(CalibrationLayer(), Dense(1 => 1))
+        ps, st = Lux.setup(Xoshiro(1), chain)
+        ps = ComponentArray{Float64}(ps)
+        ps.layer_2.weight .= 1
+        ps.layer_2.bias .= 0
+        disc = PhysicsInformedNN(chain, GridTraining(0.25); init_params = ps, rng = Xoshiro(1))
+        prob = discretize(field_system, disc)
+        phi = NeuralPDE.trial_function(only(pinn_metadata(prob).networks), prob.u0)
+        @test phi(X) == first(Lux.apply(chain, X, ps, st))
+        input = ShiftedTrialMatrix(X)
+        @test phi(input) == first(Lux.apply(chain, input, ps, st))
+    end
 end
 
 optimization_reactant_loaded = try

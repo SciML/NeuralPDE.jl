@@ -303,9 +303,79 @@ function build_networks(disc::PhysicsInformedNN, v, pdesys, T)
     return networks
 end
 
+@concrete struct FixedStateLayer <: AbstractLuxWrapperLayer{:layer}
+    layer
+    st
+end
+
+LuxCore.initialstates(::AbstractRNG, ::FixedStateLayer) = NamedTuple()
+
+@inline function (l::FixedStateLayer)(x, ps, st)
+    state = l.st
+    if !isbits(state)
+        # Pass one reference to Enzyme when the state holds both values and buffers.
+        state = deepcopy(Ref(state))[]
+    end
+    return first(@inline LuxCore.apply(l.layer, x, ps, state)), st
+end
+
+struct FixedStateVector{N, T} <: AbstractVector{T}
+    values::NTuple{N, T}
+end
+
+Base.size(::FixedStateVector{N}) where {N} = (N,)
+Base.getindex(x::FixedStateVector, i::Int) = x.values[i]
+
+_state_layer(layer) = layer
+function _state_layer(layer::LuxCore.AbstractLuxWrapperLayer{field}) where {field}
+    return _state_layer(getfield(layer, field))
+end
+
+_state_fields(layer) = ()
+_state_fields(::NamedTuple{fields}) where {fields} = fields
+_state_fields(::LuxCore.AbstractLuxContainerLayer{fields}) where {fields} = fields
+
+_prepare_fixed_state(layer, T, x, converted) = x
+function _prepare_fixed_state(layer, T, x::Tuple, converted)
+    return map(v -> _prepare_fixed_state(layer, T, v, converted), x)
+end
+function _prepare_fixed_state(layer, ::Type{T}, x::AbstractArray{<:AbstractFloat}, converted) where {T}
+    return get!(() -> convert(AbstractArray{T}, x), converted, x)
+end
+
+function _prepare_fixed_state(layer, T, st::NamedTuple{names}, converted) where {names}
+    layer = _state_layer(layer)
+    return NamedTuple{names}(
+        map(names, values(st)) do name, value
+            if _state_fields(layer) === names
+                return _prepare_fixed_state(getfield(layer, name), T, value, converted)
+            end
+            if name === :training
+                value isa Bool && return false
+                value isa Union{Val{true}, Val{false}} && return Val(false)
+            end
+            return _prepare_fixed_state_field(layer, T, Val(name), value, converted)
+        end
+    )
+end
+
+function _prepare_fixed_state_field(layer, T, field, value, converted)
+    return _prepare_fixed_state(layer, T, value, converted)
+end
+
+function _stateless_state(layer)
+    layer = _state_layer(layer)
+    fields = _state_fields(layer)
+    return NamedTuple{fields}(map(f -> _stateless_state(getfield(layer, f)), fields))
+end
+
 function symbolic_network(chain, name, n_in, nout, T, init, rng)
+    init_params, st = LuxCore.setup(rng, chain)
+    if !isequal(st, _stateless_state(chain))
+        chain = FixedStateLayer(chain, deepcopy(_prepare_fixed_state(chain, T, st, IdDict())))
+    end
     NN, p = SymbolicNeuralNetwork(;
-        chain, n_input = n_in, n_output = nout, rng, eltype = T,
+        chain, n_input = n_in, n_output = nout, init_params, eltype = T,
         nn_name = Symbol(:NN_, name), nn_p_name = Symbol(:p_, name)
     )
     np = length(getdefault(p))
