@@ -26,6 +26,7 @@ pages = [
         "examples/3rd.md",
         "examples/ks.md",
         "examples/heterogeneous.md",
+        "examples/heat_nd.md",
         "examples/linear_parabolic.md",
         "examples/nonlinear_elliptic.md",
         "examples/nonlinear_hyperbolic.md",
