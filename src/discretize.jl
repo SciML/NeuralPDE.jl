@@ -173,7 +173,7 @@ _param_eltype(x::NamedTuple) = _param_eltype(flat_params(x))
 _param_eltype(x::AbstractVector) = promote_type(map(_param_eltype, x)...)
 
 flat_params(x::AbstractVector{<:Number}) = collect(x)
-flat_params(x::NamedTuple) = collect(ComponentArray(Adapt.adapt(Array, x)))
+flat_params(x::NamedTuple) = collect(ComponentArray(x))
 
 """
     flat_params(chain, x)
