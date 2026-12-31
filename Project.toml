@@ -6,7 +6,6 @@ authors = ["Chris Rackauckas <accounts@chrisrackauckas.com>"]
 [deps]
 Adapt = "79e6a3ab-5dfb-504d-930d-738a2a938a0e"
 ADTypes = "47edcb42-4c32-4615-8424-f2b9edc5f35b"
-ArrayInterface = "4fba245c-0d91-5ea0-9b3e-6abc04ee57a9"
 ChainRulesCore = "d360d2e6-b24c-11e9-a2a3-2a2ae2dbcce4"
 ComponentArrays = "b0b7db55-cfe3-40fc-9ded-d10e2dbeff66"
 ConcreteStructs = "2569d6c7-a4a2-43d3-a901-331e8e4be471"
@@ -61,7 +60,6 @@ NeuralPDEOptimizationReactantExt = ["OptimizationReactant"]
 ADTypes = "1.22.0"
 Adapt = "4.6.0"
 AdvancedHMC = "0.8.5"
-ArrayInterface = "7.25.0"
 Boltz = "1"
 CUDA = "6"
 ChainRulesCore = "1.26.1"
