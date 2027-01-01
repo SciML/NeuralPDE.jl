@@ -303,9 +303,7 @@ function build_networks(disc::PhysicsInformedNN, v, pdesys, T)
     return networks
 end
 
-function symbolic_network(
-        @nospecialize(chain), name, n_in, nout, T, @nospecialize(init), @nospecialize(rng)
-    )
+function symbolic_network(chain, name, n_in, nout, T, init, rng)
     NN, p = SymbolicNeuralNetwork(;
         chain, n_input = n_in, n_output = nout, rng, eltype = T,
         nn_name = Symbol(:NN_, name), nn_p_name = Symbol(:p_, name)

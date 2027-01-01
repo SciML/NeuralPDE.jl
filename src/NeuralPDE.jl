@@ -25,6 +25,7 @@ using PDEBase: PDEBase
 using Printf: @sprintf
 using Random: Random, AbstractRNG
 using RecursiveArrayTools: DiffEqArray
+using RuntimeGeneratedFunctions: RuntimeGeneratedFunctions
 using SciMLBase: SciMLBase, BatchIntegralFunction, DAEProblem, IntegralProblem,
     NoiseProblem, ODEFunction, ODEInputFunction, ODEProblem, ODESolution,
     OptimizationFunction, OptimizationProblem, PDENoTimeSolution, PDETimeSeriesSolution,
@@ -54,6 +55,8 @@ using Distributions: Distributions, Distribution, Normal
 using MonteCarloMeasurements: Particles
 
 import LuxCore: initialparameters, parameterlength
+
+RuntimeGeneratedFunctions.init(@__MODULE__)
 
 """
     AbstractTrainingStrategy
