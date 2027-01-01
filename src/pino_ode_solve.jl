@@ -102,49 +102,12 @@ function (f::PINOPhi{C, T})(dev, x, θ) where {C <: AbstractLuxLayer, T}
     return f.smodel(dev(x), θ)
 end
 
-function dfdx(phi::PINOPhi{C, T}, x::Tuple, θ) where {C <: DeepONet, T}
-    p, t = x
-    branch_left, branch_right = p, p
-    trunk_left, trunk_right = t .+ sqrt(eps(eltype(t))), t
-    x_left = (branch_left, trunk_left)
-    x_right = (branch_right, trunk_right)
-    return (phi(x_left, θ) .- phi(x_right, θ)) ./ sqrt(eps(eltype(t)))
-end
-
 function dfdx(
         phi::PINOPhi{C, T}, x::Array,
         θ
     ) where {C <: Lux.Chain, T}
     ε = [zeros(eltype(x), size(x)[1] - 1)..., sqrt(eps(eltype(x)))]
     return (phi(x .+ ε, θ) - phi(x, θ)) ./ sqrt(eps(eltype(x)))
-end
-
-function physics_loss(
-        phi::PINOPhi{C, T}, prob::ODEProblem, x::Tuple, θ
-    ) where {C <: DeepONet, T}
-    p, t = x
-    f = prob.f
-    out = phi(x, θ)
-    if size(p, 1) == 1
-        f_vec = reduce(
-            hcat,
-            [
-                reduce(vcat, [f(out[j, i], p[1, i], t[j]) for j in axes(t, 2)])
-                    for i in axes(p, 2)
-            ]
-        )
-    else
-        f_vec = reduce(
-            hcat,
-            [
-                reduce(vcat, [f(out[j, i], p[:, i], t[j]) for j in axes(t, 2)])
-                    for i in axes(p, 2)
-            ]
-        )
-    end
-    du = dfdx(phi, x, θ)
-    norm = prod(size(du))
-    return sum(abs2, du .- f_vec) / norm
 end
 
 function physics_loss(
@@ -181,22 +144,6 @@ function physics_loss(
 end
 
 function initial_condition_loss(
-        phi::PINOPhi{C, T}, prob::ODEProblem, x, θ
-    ) where {
-        C <: DeepONet, T,
-    }
-    p, t = x
-    # NeuralOperators 0.6+ requires 2D trunk input
-    t0 = reshape([prob.tspan[1]], (1, 1))
-    x0 = (p, t0)
-    u = phi(x0, θ)
-    u0 = size(prob.u0, 1) == 1 ? fill(prob.u0, size(u)) :
-        reduce(vcat, [fill(u0, size(u)) for u0 in prob.u0])
-    norm = prod(size(u0))
-    return sum(abs2, u .- u0) / norm
-end
-
-function initial_condition_loss(
         phi::PINOPhi{C, T}, prob::ODEProblem, x::Tuple, θ
     ) where {
         C <: Lux.Chain, T,
@@ -209,19 +156,6 @@ function initial_condition_loss(
         reduce(vcat, [fill(u0, size(t)) for u0 in prob.u0])
     norm = prod(size(u0))
     return sum(abs2, u .- u0) / norm
-end
-
-function get_trainset(
-        strategy::GridTraining, chain::DeepONet, bounds, number_of_parameters, tspan;
-        rng = Random.default_rng()
-    )
-    dt = strategy.dx
-    p_ = [range(start = b[1], length = number_of_parameters, stop = b[2]) for b in bounds]
-    p = vcat([collect(reshape(p_i, 1, size(p_i, 1))) for p_i in p_]...)
-    t_ = collect(tspan[1]:dt:tspan[2])
-    # NeuralOperators 0.6+ requires 2D trunk input
-    t = reshape(t_, 1, size(t_, 1))
-    return (p, t)
 end
 
 function get_trainset(
@@ -243,23 +177,6 @@ function get_trainset(
     )
     x = reshape(x_, size(bounds, 1) + 1, prod(size.(pspan, 1)), size(tspan_, 1))
     p, t = x[1:(end - 1), :, :], x[[end], :, :]
-    return (p, t)
-end
-
-function get_trainset(
-        strategy::StochasticTraining, chain::DeepONet,
-        bounds, number_of_parameters, tspan;
-        rng = Random.default_rng()
-    )
-    p = reduce(
-        vcat,
-        [
-            (bound[2] .- bound[1]) .* rand(rng, 1, number_of_parameters) .+ bound[1]
-                for bound in bounds
-        ]
-    )
-    # NeuralOperators 0.6+ requires 2D trunk input
-    t = (tspan[2] .- tspan[1]) .* rand(rng, 1, strategy.points) .+ tspan[1]
     return (p, t)
 end
 
@@ -367,34 +284,41 @@ julia> size(interp(p, t))
 """
 (f::PINOODEInterpolation)(p, t) = f(t, nothing, Val{0}, p, nothing)
 
+function _pino_interp(::Chain, phi, t::AbstractArray, θ, p::AbstractArray)
+    if size(p, 2) != size(t, 2)
+        error("t should be same size as p")
+    end
+    return phi(reduce(vcat, (p, t)), θ)
+end
+
+function _pino_interp(::Chain, phi, t::Number, θ, p::AbstractArray)
+    t_ = fill(t, size(p))
+    return phi(reduce(vcat, (p, t_)), θ)
+end
+
+function _pino_interp(model, phi, t, θ, p)
+    error("Only DeepONet and Chain neural networks are supported with PINO ODE")
+end
+
+function _pino_validate_dims(::Chain, phi, init_params, bounds, number_of_parameters, rng)
+    in_dim = phi.model.layers.layer_1.in_dims
+    x = rand(rng, in_dim, number_of_parameters)
+    phi(x, init_params)
+    return nothing
+end
+
+_pino_validate_dims(chain, phi, init_params, bounds, number_of_parameters, rng) = nothing
+
 function (f::PINOODEInterpolation)(
         t::AbstractArray, ::Nothing, ::Type{Val{0}}, p::AbstractArray, continuity
     )
-    return if f.phi.model isa DeepONet
-        f.phi((p, t), f.θ)
-    elseif f.phi.model isa Chain
-        if size(p, 2) != size(t, 2)
-            error("t should be same size as p")
-        end
-        f.phi(reduce(vcat, (p, t)), f.θ)
-    else
-        error("Only DeepONet and Chain neural networks are supported with PINO ODE")
-    end
+    return _pino_interp(f.phi.model, f.phi, t, f.θ, p)
 end
 
 function (f::PINOODEInterpolation)(
         t::Number, ::Nothing, ::Type{Val{0}}, p::AbstractArray, continuity
     )
-    return if f.phi.model isa DeepONet
-        # NeuralOperators 0.6+ requires 2D trunk input
-        t_ = reshape([t], 1, 1)
-        f.phi((p, t_), f.θ)
-    elseif f.phi.model isa Chain
-        t_ = fill(t, size(p))
-        f.phi(reduce(vcat, (p, t_)), f.θ)
-    else
-        error("Only DeepONet and Chain neural networks are supported with PINO ODE")
-    end
+    return _pino_interp(f.phi.model, f.phi, t, f.θ, p)
 end
 
 SciMLBase.interp_summary(::PINOODEInterpolation) = "Trained neural network interpolation"
@@ -488,10 +412,6 @@ function SciMLBase.__solve(
 
     if !(chain isa AbstractLuxLayer)
         error("Only Lux.AbstractLuxLayer neural networks are supported")
-
-        if !(chain isa DeepONet) || !(chain isa Chain)
-            error("Only DeepONet and Chain neural networks are supported with PINO ODE")
-        end
     end
 
     phi, init_params = generate_pino_phi_θ(chain, init_params, rng)
@@ -502,20 +422,7 @@ function SciMLBase.__solve(
         throw(error("The PINOODE solver only supports out-of-place ODE definitions, i.e. du=f(u,p,t)."))
 
     try
-        if chain isa DeepONet
-            # Use length(bounds) as branch input dimension - this is the number of parameters
-            in_dim = length(bounds)
-            u = rand(rng, in_dim, number_of_parameters)
-            # NeuralOperators 0.6+ requires 2D trunk input
-            v = rand(rng, 1, 10)
-            x = (u, v)
-            phi(x, init_params)
-        end
-        if chain isa Chain
-            in_dim = chain.layers.layer_1.in_dims
-            x = rand(rng, in_dim, number_of_parameters)
-            phi(x, init_params)
-        end
+        _pino_validate_dims(chain, phi, init_params, bounds, number_of_parameters, rng)
     catch err
         if isa(err, DimensionMismatch)
             throw(DimensionMismatch("Dimensions of input data and chain should match"))

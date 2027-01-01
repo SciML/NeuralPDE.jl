@@ -15,7 +15,6 @@ using Functors: Functors, fmap
 using Integrals: Integrals, CubatureJLh, GaussLegendre, QuadGKJL
 using Lux: Lux, Chain, Dense, StatefulLuxLayer
 using Lux: FromFluxAdaptor, recursive_eltype
-using NeuralOperators: DeepONet
 using LuxCore: LuxCore, AbstractLuxContainerLayer, AbstractLuxLayer, AbstractLuxWrapperLayer
 using MLDataDevices: CPUDevice, get_device
 using ModelingToolkitNeuralNets: ModelingToolkitNeuralNets, SymbolicNeuralNetwork

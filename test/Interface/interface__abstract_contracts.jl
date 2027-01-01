@@ -2,17 +2,27 @@ using DomainSets: Interval
 using ForwardDiff: derivative
 using Integrals: CubatureJLh
 using ModelingToolkit, NeuralPDE, SciMLBase, Lux, SymbolicIndexingInterface
+using Symbolics: Equation
 using Test
 
 struct MinimalTrainingStrategy <: NeuralPDE.AbstractTrainingStrategy end
 
-struct FixedPointsTraining <: NeuralPDE.AbstractTrainingStrategy end
+struct FixedPointsTraining{Typed} <: NeuralPDE.AbstractTrainingStrategy end
 
 NeuralPDE.collocation_count(::FixedPointsTraining, kind, ivpos, bounds, pinned) =
     isempty(ivpos) ? 1 : 3
-function NeuralPDE.sample_points(::FixedPointsTraining, block::NeuralPDE.ResidualBlock, rng)
-    lb, ub = block.bounds
+
+function fixed_points(bounds)
+    lb, ub = bounds
     return lb .+ (ub .- lb) .* [0.25 0.5 0.75], nothing
+end
+
+function NeuralPDE.sample_points(::FixedPointsTraining{false}, block::NeuralPDE.ResidualBlock, rng)
+    return fixed_points(block.bounds)
+end
+
+function NeuralPDE.sample_points(::FixedPointsTraining{true}, block::NeuralPDE.ResidualBlock{Equation}, rng)
+    return fixed_points(block.bounds)
 end
 
 function NeuralPDE.get_loss_function(
@@ -44,13 +54,15 @@ end
         @named pde_system = PDESystem(
             [Differential(x)(u(x)) ~ 1], [u(0) ~ 0], [x ∈ Interval(0, 1)], [x], [u(x)]
         )
-        strategy = FixedPointsTraining()
-        disc = PhysicsInformedNN(Lux.Chain(Lux.Dense(1, 4, tanh), Lux.Dense(4, 1)), strategy)
-        prob = discretize(pde_system, disc)
-        md = pinn_metadata(prob)
-        @test md.blocks[1].npoints == 3
-        @test SymbolicIndexingInterface.getp(prob, md.blocks[1].xs)(prob) == [0.25 0.5 0.75]
-        @test prob.f(prob.u0, prob.p) isa Float64
+        chain = Lux.Chain(Lux.Dense(1, 4, tanh), Lux.Dense(4, 1))
+        for strategy in (FixedPointsTraining{false}(), FixedPointsTraining{true}())
+            disc = PhysicsInformedNN(chain, strategy)
+            prob = discretize(pde_system, disc)
+            md = pinn_metadata(prob)
+            @test md.blocks[1].npoints == 3
+            @test SymbolicIndexingInterface.getp(prob, md.blocks[1].xs)(prob) == [0.25 0.5 0.75]
+            @test prob.f(prob.u0, prob.p) isa Float64
+        end
     end
 
     @testset "AbstractTrainingStrategy" begin
