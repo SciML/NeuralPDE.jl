@@ -25,7 +25,28 @@ An array argument, as in `u(t, x)` with `@parameters x[1:d]`, is packed into the
 network input `[t; vec(x)]` before lowering. `Differential(x[i])` is the derivative
 along that packed slot. The declared grouping is stored on the [`TrialNetwork`](@ref).
 """
-SciMLBase.symbolic_discretize(::PDESystem, ::PhysicsInformedNN)
+function SciMLBase.symbolic_discretize(
+        pdesys::PDESystem, disc::PhysicsInformedNN; checks = true
+    )
+    rng = disc.rng
+    if rng isa Random.TaskLocalRNG || !applicable(copy, rng)
+        return _symbolic_discretize(pdesys, disc; checks)
+    end
+    snapshot = try
+        copy(rng)
+    catch err
+        err isa InterruptException && rethrow()
+        nothing
+    end
+    # A snapshot of another type would change typed initializer dispatch.
+    typeof(snapshot) === typeof(rng) || return _symbolic_discretize(pdesys, disc; checks)
+    preview = PhysicsInformedNN(
+        disc.chain, disc.strategy, disc.init_params, snapshot, disc.derivative, disc.param_estim,
+        disc.additional_loss, disc.boundary_policy, disc.integral_alg, disc.eval_points,
+        disc.resampling
+    )
+    return _symbolic_discretize(pdesys, preview; checks)
+end
 
 """
     CollocationSpace
@@ -454,7 +475,7 @@ function SciMLBase.discretize(
         pdesys::PDESystem, disc::PhysicsInformedNN; adtype = nothing, p = (), callback = nothing,
         kwargs...
     )
-    sys = symbolic_discretize(pdesys, disc)
+    sys = _symbolic_discretize(pdesys, disc)
     md = pinn_metadata(sys)
     adtype = isnothing(adtype) ? default_adtype(md) : adtype
     csys = complete(sys)
